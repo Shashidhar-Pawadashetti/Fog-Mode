@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from 'react'
 import { ArrowRight, ChevronDown, ChevronUp, Clock3, Pencil, Radio, Route, TrainFront } from 'lucide-react'
 import type { RiskState, TripState } from '../api/contract'
-import { isMock } from '../api/service'
+import { LocalControls } from './LocalControls'
+import { isMock, integration } from '../api/service'
 import { useRail, type Network } from '../rail'
 import { schedule } from '../sim/motion'
 import { alternatives, fixtureTiming, isoDate, time, transfer, type Plan, type Timing } from './plan'
@@ -133,11 +134,11 @@ function ExistingTrip({ trip }: { trip: TripState }) {
     <h4>{trip.interchange.station} · IST</h4>
     <p>{trip.leg1.train} arrives {time(trip.leg1.etaEpoch)} · {difference(trip.leg1.delayMin*60)}</p>
     <p>{trip.leg2.train} departs {time(trip.leg2.depEpoch)} · PL {trip.leg2.platform}</p>
-    <p className="hint">Last report {time(trip.leg1.lastReportEpoch,true)}. The configured API provides an existing trip. Journey setup is available in mock mode.</p>
+    <p className="hint">Last report {time(trip.leg1.lastReportEpoch,true)}. {integration ? 'Backend distances use test data.' : 'Existing API trip.'}</p>
     <h4>Next services</h4>
     {trip.nextServices.map(s => <p key={s.train+s.depEpoch}>{s.train} · {time(s.depEpoch)} · PL {s.platform}</p>)}
     {!trip.nextServices.length && <p>No alternatives reported.</p>}
-    <button className="quiet" onClick={() => void useJourney.getState().load()}>Refresh trip</button>
+    {integration ? <LocalControls trip={trip}/> : <button className="quiet" onClick={() => void useJourney.getState().load()}>Refresh trip</button>}
   </div>
 }
 

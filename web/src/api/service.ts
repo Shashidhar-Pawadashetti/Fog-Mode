@@ -24,7 +24,7 @@ export function mockService(initial: RiskState): TripService {
   }
 }
 
-async function checkedFetch(url: string, init: RequestInit) {
+export async function checkedFetch(url: string, init: RequestInit) {
   const timeout = AbortSignal.timeout(10000)
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
   const response = await fetch(url, { ...init, signal })
@@ -39,7 +39,7 @@ export function httpService(template = '', base = ''): TripService {
       const url = template.replace('{tripId}', encodeURIComponent(tripId))
       const response = await checkedFetch(url, { signal })
       const trip = tripSchema.parse(await response.json())
-      if (trip.tripId !== tripId) throw new Error('Trip ID mismatch')
+      if (trip.tripId !== tripId && !(tripId === 'mock' && trip.tripId === 't1' && trip.mode === 'simulated')) throw new Error('Trip ID mismatch')
       return trip
     },
     async simulate(action, request) {
@@ -54,8 +54,9 @@ export function httpService(template = '', base = ''): TripService {
 }
 
 const env = import.meta.env
-export const isMock = env.VITE_DATA_SOURCE !== 'http'
-export const tripId = env.VITE_TRIP_ID || 't1'
+export const integration = env.MODE === 'integration'
+export const isMock = !integration && env.VITE_DATA_SOURCE !== 'http'
+export const tripId = integration ? 'mock' : env.VITE_TRIP_ID || 't1'
 export const trips = isMock
   ? mockService(riskState.catch('CLEAR').parse(env.VITE_MOCK_STATE))
-  : httpService(env.VITE_TRIP_STATE_URL, env.VITE_API_BASE_URL)
+  : integration ? httpService('/api/trip-state/{tripId}', '/api') : httpService(env.VITE_TRIP_STATE_URL, env.VITE_API_BASE_URL)
