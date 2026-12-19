@@ -1,0 +1,252 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Fog Mode backend demo - simulator only
+Parameters:
+  AlertEmail:
+    Type: String
+    Default: ''
+    Description: Optional verified demo recipient (SNS confirmation required)
+  AlertCooldownSeconds:
+    Type: Number
+    Default: 300
+    MinValue: 0
+  SchedulerState:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [ENABLED, DISABLED]
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
+Globals:
+  Function:
+    Runtime: python3.12
+    CodeUri: src/
+    Timeout: 30
+    MemorySize: 256
+    Environment:
+      Variables:
+        TRIPS_TABLE: !Ref Trips
+        FEED_TABLE: !Ref FeedCache
+        STATIONS_TABLE: !Ref Stations
+        TIMETABLE_TABLE: !Ref Timetable
+        ALERT_COOLDOWN_SECONDS: !Ref AlertCooldownSeconds
+Resources:
+  FogApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: dev
+      Auth:
+        DefaultAuthorizer: AWS_IAM
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          ThrottlingRateLimit: 5
+          ThrottlingBurstLimit: 10
+  Alerts:
+    Type: AWS::SNS::Topic
+  AlertSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref Alerts
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+  Trips:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: tripId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: tripId
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+  FeedCache:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: trainKey
+          AttributeType: S
+      KeySchema:
+        - AttributeName: trainKey
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+  Stations:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: stationId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: stationId
+          KeyType: HASH
+  Timetable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: routeId
+          AttributeType: S
+        - AttributeName: offsetMin
+          AttributeType: N
+      KeySchema:
+        - AttributeName: routeId
+          KeyType: HASH
+        - AttributeName: offsetMin
+          KeyType: RANGE
+  CreateTripFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.create_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref Trips
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FeedCache
+        - DynamoDBReadPolicy:
+            TableName: !Ref Stations
+      Events:
+        Create:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FogApi
+            Path: /create-trip
+            Method: post
+  CreateTripLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${CreateTripFunction}'
+      RetentionInDays: 7
+  TripStateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.state_handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref Trips
+        - DynamoDBReadPolicy:
+            TableName: !Ref FeedCache
+        - DynamoDBReadPolicy:
+            TableName: !Ref Stations
+      Events:
+        State:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FogApi
+            Path: /trip-state/{tripId}
+            Method: get
+  TripStateLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${TripStateFunction}'
+      RetentionInDays: 7
+  SimulatorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.simulator_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref Trips
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FeedCache
+        - DynamoDBReadPolicy:
+            TableName: !Ref Stations
+        - LambdaInvokePolicy:
+            FunctionName: !Ref EvaluateFunction
+      Environment:
+        Variables:
+          EVALUATE_FUNCTION: !Ref EvaluateFunction
+      Events:
+        Sim:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FogApi
+            Path: /sim/{action}
+            Method: post
+  SimulatorLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${SimulatorFunction}'
+      RetentionInDays: 7
+  PollerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.poller
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref Trips
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FeedCache
+        - DynamoDBReadPolicy:
+            TableName: !Ref Stations
+        - LambdaInvokePolicy:
+            FunctionName: !Ref EvaluateFunction
+      Environment:
+        Variables:
+          EVALUATE_FUNCTION: !Ref EvaluateFunction
+      ReservedConcurrentExecutions: 1
+      Events:
+        Tick:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(1 minute)
+            State: !Ref SchedulerState
+            FlexibleTimeWindow:
+              Mode: 'OFF'
+  PollerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${PollerFunction}'
+      RetentionInDays: 7
+  EvaluateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.evaluate_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref Trips
+        - DynamoDBReadPolicy:
+            TableName: !Ref FeedCache
+        - DynamoDBReadPolicy:
+            TableName: !Ref Stations
+        - DynamoDBReadPolicy:
+            TableName: !Ref Timetable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt Alerts.TopicName
+      Environment:
+        Variables:
+          ALERT_TOPIC_ARN: !Ref Alerts
+  EvaluateLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${EvaluateFunction}'
+      RetentionInDays: 7
+  SeedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.seed_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref Stations
+        - DynamoDBCrudPolicy:
+            TableName: !Ref Timetable
+  SeedLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${SeedFunction}'
+      RetentionInDays: 7
+Outputs:
+  ApiUrl:
+    Value: !Sub 'https://${FogApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/dev'
+  SeedFunctionName:
+    Value: !Ref SeedFunction
+  PollerFunctionName:
+    Value: !Ref PollerFunction
+  AlertTopicArn:
+    Value: !Ref Alerts
