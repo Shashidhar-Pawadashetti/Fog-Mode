@@ -1,0 +1,170 @@
+import { useMemo, useRef, useState } from 'react'
+import { ArrowRight, ChevronDown, ChevronUp, Clock3, Pencil, Radio, Route, TrainFront } from 'lucide-react'
+import type { RiskState, TripState } from '../api/contract'
+import { LocalControls } from './LocalControls'
+import { isMock, integration } from '../api/service'
+import { useRail, type Network } from '../rail'
+import { schedule } from '../sim/motion'
+import { alternatives, fixtureTiming, isoDate, time, transfer, type Plan, type Timing } from './plan'
+import { Planner, Profiles } from './Planner'
+import { useJourney } from './store'
+
+const guidance = {
+  CLEAR: ['Clear', 'Check the platform before you change trains.'],
+  AMBER: ['Amber', 'Check the platform and prepare a backup.'],
+  RED: ['Red', 'Review later services before changing trains.'],
+}
+const mins = (value: number) => Math.round(value) + ' min'
+const difference = (seconds: number) => seconds >= 30 ? '+' + mins(seconds/60) : 'On time'
+
+const headlines = {
+  CLEAR: 'Connection looks safe', AMBER: 'Connection at risk', RED: 'High chance of missing connection',
+}
+export function Risk({ trip, compact=false }: { trip: TripState; compact?: boolean }) {
+  const [status, advice] = guidance[trip.state]
+  const simulated = isMock || trip.mode === 'simulated'
+  return <div className="risk" role="status" aria-atomic="true" data-state={trip.state}>
+    <div className="risk-title">
+      <strong>{Math.round(trip.pMiss*100)}%</strong>
+      <span>Miss probability<small>{simulated ? 'Simulated snapshot' : 'Reported risk'}</small></span>
+      <b>{status}</b>
+    </div>
+    <p><strong>{headlines[trip.state]}.</strong> {advice}</p>
+    {!compact && <p className="risk-age">Snapshot age {trip.dataAgeMin} min · {trip.leg1.positionIsLive ? 'Reported fix' : 'Estimated position, greater uncertainty'}</p>}
+  </div>
+}
+
+function Alternatives({ trip, timing, duration, destination, required }: {
+  trip: TripState; timing: Timing; duration: number; destination: string; required: number
+}) {
+  const [open,setOpen] = useState('')
+  const list = alternatives(trip,timing,duration)
+  return <section className="alternatives">
+    <h4>Later trains to {destination}</h4>
+    {!list.length && <p className="hint">No later services in this update.</p>}
+    {list.map(s => {
+      const key = s.train + s.depEpoch
+      const available = (s.departure-Math.max(timing.now,timing.estimatedIn))/60
+      return <article key={key}>
+        <div><strong>{s.train} · {s.name}</strong><span>{time(s.departure)} → {time(s.arrival)}</span></div>
+        <div><small>{s.extra >= 0 ? '+'+mins(s.extra)+' wait' : mins(-s.extra)+' earlier'} · PL {s.platform}</small>
+          <button aria-expanded={open === key} onClick={() => setOpen(open === key ? '' : key)}>
+            {open === key ? 'Hide details' : 'View alternative'} <ArrowRight size={13}/>
+          </button>
+        </div>
+        {open === key && <p className="hint">Hubballi {isoDate(s.departure)} {time(s.departure)} → {destination} {isoDate(s.arrival)} {time(s.arrival)} IST.<br/>
+          {mins(available)} for transfer · {mins(required)} required. {available < required && 'Less than your allowance.'}</p>}
+      </article>
+    })}
+    {!!list.length && <p className="hint">Simulated arrivals use the L2 journey time. Extra wait is relative to L2 departure.</p>}
+  </section>
+}
+
+function Monitor({ trip, plan, network }: { trip: TripState; plan: Plan; network: Network }) {
+  const later = useRef<HTMLDivElement>(null)
+  const runs = useMemo(() => schedule(network,trip,false,plan), [network,trip,plan])
+  const { timing, active, rider, reverse, load } = useJourney()
+  const t = timing ?? fixtureTiming(plan,runs,trip)
+  const { required, margin, available } = transfer(t,rider)
+  const a = runs[0], b = runs[1]
+  const first = a.stops[0].name, last = b.stops.at(-1)!.name
+  const end = b.stops.at(-1)!.arrival
+  const scheduledStart = t.scheduledIn-a.stops.at(-1)!.arrival
+  function stamp(epoch: number) {
+    return time(epoch) + (isoDate(epoch) !== plan.date ? ' +1' : '')
+  }
+  function leg(index: number) {
+    const run = runs[index]
+    return <button className={'journey-leg train-' + index} aria-pressed={active === index}
+      onClick={() => useJourney.getState().showTrain(active === index ? null : index)}>
+      <TrainFront size={15}/>{run.id} · {run.name}
+      <small>{difference(index === 0 ? t.estimatedIn-t.scheduledIn : t.secondDelay)}</small>
+    </button>
+  }
+  function times(scheduled: number, estimated: number) {
+    return <span className="j-times"><small>{stamp(scheduled)}</small><b>{stamp(estimated)}</b></span>
+  }
+  if (reverse) return <div className="j-body"><h4>Reverse playback</h4>
+    <p>Monitoring is paused for the forward connection. Reset the simulation to restart this journey.</p></div>
+  return <div className="j-body">
+    <div className="journey-date">
+      <span>{plan.date} · IST</span>
+      <button className="later-link" onClick={() => later.current?.scrollIntoView({ block:'start' })}>Later trains <ChevronDown size={12}/></button>
+      <button onClick={() => useJourney.setState({ editing:true })}><Pencil size={13}/> Edit journey</button>
+    </div>
+    <Risk trip={trip}/>
+    <div className="journey-line">
+      <div className="line-label">Journey timeline<span>Scheduled · Estimated</span></div>
+      <div className="station-row"><b>{first}</b>{times(scheduledStart,t.start)}</div>
+      {leg(0)}
+      <div className="station-row interchange"><b>Hubballi</b><small>Change · PL {trip.leg2.platform}</small></div>
+      <div className="station-row"><span>Arrival</span>{times(t.scheduledIn,t.estimatedIn)}</div>
+      <div className="station-row"><span>Departure</span>{times(t.scheduledOut,t.estimatedOut)}</div>
+      {leg(1)}
+      <div className="station-row"><b>{last}</b>{times(scheduledStart+end,t.end)}</div>
+    </div>
+    <div className="transfer" aria-label="Transfer times">
+      <span>Remaining<b>{mins(Math.max(0,available))}</b></span>
+      <span>Required<b>{mins(required)}</b></span>
+      <span>Margin<b>{t.departed ? 'Closed' : (Math.round(margin)>0 ? '+' : '')+mins(margin)}</b></span>
+    </div>
+    <p className="hint">{t.departed ? 'The onward train has departed.' : margin < 0 ? 'The current window is shorter than your transfer allowance.' : 'Your transfer allowance fits the current window.'}</p>
+    <div className="last-report"><Radio size={14}/> L1 report {time(t.reported,true)} · {t.frozen ? 'Frozen · ' : ''}{Math.max(0,Math.floor(t.now-t.reported))}s ago</div>
+    <div className="last-report"><Radio size={14}/> L2 report {time(t.secondReported,true)} · {t.secondFrozen ? 'Frozen · ' : ''}{Math.max(0,Math.floor(t.now-t.secondReported))}s ago</div>
+    <details className="profile-detail">
+      <summary>Rider profile <b>{rider === 'step-free' ? 'Step-free' : rider}</b></summary>
+      <Profiles value={rider} change={p => useJourney.setState({ rider:p })}/>
+    </details>
+    <div ref={later}><Alternatives trip={trip} timing={t} required={required} destination={last} duration={end-b.stops[0].departure}/></div>
+    <label className="scenario">Risk example
+      <select aria-label="Risk example" value={trip.state} onChange={e => void load(e.target.value as RiskState)}>
+        {Object.keys(guidance).map(key => <option key={key} value={key}>{guidance[key as RiskState][0]}</option>)}
+      </select>
+    </label>
+    <p className="hint">Changing examples restarts playback. The risk snapshot stays fixed as the simulated transfer times change.</p>
+    <button className="quiet" onClick={() => {
+      useJourney.setState({ plan:undefined, timing:undefined, active:null, editing:false })
+      useRail.getState().select(null)
+    }}>End monitoring</button>
+  </div>
+}
+
+function ExistingTrip({ trip }: { trip: TripState }) {
+  return <div className="j-body"><Risk trip={trip}/>
+    <h4>{trip.interchange.station} · IST</h4>
+    <p>{trip.leg1.train} arrives {time(trip.leg1.etaEpoch)} · {difference(trip.leg1.delayMin*60)}</p>
+    <p>{trip.leg2.train} departs {time(trip.leg2.depEpoch)} · PL {trip.leg2.platform}</p>
+    <p className="hint">Last report {time(trip.leg1.lastReportEpoch,true)}. {integration ? 'Backend distances use test data.' : 'Existing API trip.'}</p>
+    <h4>Next services</h4>
+    {trip.nextServices.map(s => <p key={s.train+s.depEpoch}>{s.train} · {time(s.depEpoch)} · PL {s.platform}</p>)}
+    {!trip.nextServices.length && <p>No alternatives reported.</p>}
+    {integration ? <LocalControls trip={trip}/> : <button className="quiet" onClick={() => void useJourney.getState().load()}>Refresh trip</button>}
+  </div>
+}
+
+export function JourneyPanel({ network }: { network: Network }) {
+  const trip = useJourney(s => s.trip)
+  const loading = useJourney(s => s.loading)
+  const error = useJourney(s => s.error)
+  const plan = useJourney(s => s.plan)
+  const editing = useJourney(s => s.editing)
+  const collapsed = useJourney(s => s.collapsed)
+  const monitoring = !isMock || (plan && !editing)
+  const heading = monitoring ? 'Connection monitor' : 'Plan your journey'
+  return <aside className={'panel journey '+(collapsed ? 'folded':'')} aria-label="Journey panel">
+    <button className="j-head" aria-expanded={!collapsed} onClick={() => useJourney.setState({collapsed:!collapsed})}>
+      <span className="j-icon">{monitoring ? <Clock3 size={18}/> : <Route size={18}/>}</span>
+      <strong>{heading}</strong>
+      {collapsed && trip && monitoring && <span>{guidance[trip.state][0]} · {Math.round(trip.pMiss*100)}%</span>}
+      {collapsed ? <ChevronUp size={17}/> : <ChevronDown size={17}/>}
+    </button>
+    <div className="j-content" hidden={collapsed}>
+      {loading ? <p className="j-body" role="status">Loading journey…</p> :
+        error || !trip ? <div className="j-body" role="alert">{error || 'No trip available.'}
+          <button className="quiet" onClick={() => void useJourney.getState().load()}>Retry</button></div> :
+        !isMock ? <ExistingTrip trip={trip}/> :
+        plan && !editing ? <Monitor network={network} plan={plan} trip={trip}/> :
+        <Planner network={network} trip={trip}/>}
+    </div>
+  </aside>
+}

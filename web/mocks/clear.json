@@ -1,0 +1,37 @@
+{
+  "tripId": "t1",
+  "state": "CLEAR",
+  "pMiss": 0.08,
+  "dataAgeMin": 1,
+  "mode": "simulated",
+  "interchange": {
+    "station": "Hubballi",
+    "distanceKm": 142.107
+  },
+  "leg1": {
+    "train": "L1",
+    "delayMin": 0,
+    "etaEpoch": 1797696000,
+    "lastReportEpoch": 1797694740,
+    "positionKm": 121.107,
+    "positionIsLive": true
+  },
+  "leg2": {
+    "train": "L2",
+    "depEpoch": 1797697800,
+    "platform": "3",
+    "positionKm": 142.107
+  },
+  "nextServices": [
+    {
+      "train": "L3",
+      "depEpoch": 1797700800,
+      "platform": "2"
+    },
+    {
+      "train": "L4",
+      "depEpoch": 1797703500,
+      "platform": "4"
+    }
+  ]
+}

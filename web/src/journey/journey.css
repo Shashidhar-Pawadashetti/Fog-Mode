@@ -1,0 +1,141 @@
+header nav, .profile-options { display: flex; background: var(--field); padding: 4px; border-radius: 12px; gap: 3px; }
+header nav button, .profile-options button { display: flex; align-items: center; justify-content: center; gap: 4px; padding: 9px 13px; border-radius: 9px; font-weight: 730; font-size: 12px; color: var(--muted); }
+header nav button[aria-pressed=true], .profile-options button[aria-pressed=true] { color: var(--accent); background: var(--panel); box-shadow: 0 2px 5px #00102020; }
+.journey { width: 366px; max-height: calc(100% - 47px); z-index: 2; }
+.journey.folded { width: fit-content; min-width: 237px; }
+.j-head, .j-icon, .primary, .quiet, .station-options button, .journey-date, .journey-date button,
+.risk-title, .journey-leg, .station-row, .line-label, .last-report, .alternatives article > div,
+.alternatives button, .scenario { display: flex; align-items: center; }
+.j-head { gap: 10px; padding: 16px 19px; flex-shrink: 0; width: 100%; }
+.j-head strong { flex: 1; font-weight: 800; font-size: 18px; letter-spacing: -.6px; text-align: left; }
+.j-head > span:not(.j-icon) { color: var(--accent); font-size: 11px; font-weight: 750; }
+.j-icon { width: 32px; height: 32px; justify-content: center; background: var(--tint); color: var(--accent); border-radius: 10px; }
+.j-content { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--edge) transparent; border-top: 1px solid var(--edge); }
+.j-body, .planner { padding: 16px 19px 18px; font-size: 13px; }
+.planner label, .journey h4, .scenario { font-size: 12px; font-weight: 750; }
+.planner label { display: block; color: var(--muted); min-width: 0; }
+.planner input, .planner select, .scenario select { display: block; width: 100%; min-width: 0; color: var(--text); background: var(--field); border: 1px solid var(--edge); padding: 0 10px; border-radius: 9px; margin-top: 5px; height: 39px; font: 670 13px 'Manrope Variable', sans-serif; }
+.planner :is(input,select):focus, .scenario select:focus { outline: 1px solid var(--accent); }
+.plan-stops { position: relative; padding-left: 23px; }
+.plan-stops::before { content: ''; position: absolute; left: 5px; top: 40px; bottom: 20px; width: 2px; background: linear-gradient(#ffbc67, var(--accent), #9baaff); }
+.station-field { position: relative; margin-bottom: 10px; }
+.station-field::before { content: ''; position: absolute; left: -23px; bottom: 14px; height: 12px; width: 12px; border-radius: 50%; background: var(--panel); border: 3px solid #ffbc67; }
+.station-field:nth-child(2)::before { border-color: var(--accent); border-radius: 4px; }
+.station-field:last-child::before { border-color: #9baaff; }
+.station-field label > svg { position: absolute; bottom: 12px; right: 10px; pointer-events: none; }
+.station-field input { padding-right: 30px; }
+.station-options { position: absolute; width: 100%; left: 0; top: calc(100% + 4px); z-index: 3; max-height: 155px; overflow-y: auto; padding: 5px; font-size: 13px; }
+.station-options button { width: 100%; gap: 6px; padding: 10px; border-radius: 7px; }
+.station-options button[aria-selected=true], .station-options button:hover { background: var(--field); }
+.station-options p { padding: 13px; }
+.form-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 13px 10px; margin: 16px 0; }
+.form-pair select { font-size: 12px; padding-left: 6px; padding-right: 2px; }
+.journey h4 { margin: 14px 0 8px; }
+.profile-options button { flex: 1; padding: 9px 2px; font-size: 11px; }
+.hint { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin-top: 9px; }
+.hint b { font-weight: 700; color: var(--text); }
+.primary, .quiet { width: 100%; justify-content: center; gap: 7px; padding: 13px; font-weight: 790; border-radius: 10px; margin-top: 15px; }
+.primary { color: var(--bg); background: var(--accent); }
+.primary:hover { color: var(--bg); filter: brightness(1.08); }
+.quiet { color: var(--accent); background: var(--field); }
+.journey [role=alert] { color: #f07b78; margin-top: 8px; }
+.journey-date, .line-label, .station-row, .alternatives article > div, .scenario { justify-content: space-between; }
+.journey-date, .line-label, .last-report { color: var(--muted); font-weight: 650; font-size: 11px; }
+.journey-date button, .alternatives button { color: var(--accent); gap: 4px; font-weight: 740; }
+.risk { --risk: var(--accent); margin: 12px 0 16px; border: 1px solid color-mix(in srgb,var(--risk) 32%,transparent); background: color-mix(in srgb,var(--risk) 8%,var(--panel)); border-radius: 12px; padding: 12px 14px; }
+.risk[data-state=AMBER] { --risk: #ffc573; }
+.risk[data-state=RED] { --risk: #ff939b; }
+[data-theme=light] .risk[data-state=AMBER] { --risk: #9e5604; }
+[data-theme=light] .risk[data-state=RED] { --risk: #c02240; }
+.risk-title { gap: 10px; }
+.risk-title strong { font-size: 30px; font-weight: 800; letter-spacing: -1.3px; color: var(--risk); }
+.risk-title span { font-size: 12px; font-weight: 750; flex: 1; }
+.risk-title small { display: block; margin: 1px 0; font-size: 10px; font-weight: 600; letter-spacing: .2px; }
+.risk-title b { color: var(--risk); background: color-mix(in srgb,var(--risk) 13%,transparent); padding: 4px 9px; border-radius: 7px; font-size: 12px; }
+.risk p { font-size: 12px; margin-top: 6px; }
+.risk .risk-age { color: var(--muted); font-size: 10.5px; }
+.journey-line { position: relative; font-variant-numeric: tabular-nums; }
+.line-label { margin-bottom: 8px; }
+.line-label span { font-size: 10px; }
+.station-row { padding: 2px 0 2px 21px; position: relative; font-size: 12px; }
+.journey-line::before { content: ''; position: absolute; left: 5px; top: 34px; bottom: 11px; background: var(--edge); width: 2px; }
+.station-row:has(> b)::before { content: ''; position: absolute; left: 1px; width: 10px; height: 10px; background: var(--panel); border-radius: 50%; border: 2px solid var(--muted); }
+.station-row.interchange::before { border-color: var(--accent); }
+.station-row > b { font-size: 14px; font-weight: 790; }
+.j-times { display: grid; grid-template-columns: auto auto; gap: 12px; font-size: 12px; }
+.j-times small { font-size: 11px; }
+.journey-leg { width: calc(100% - 20px); margin: 6px 0 6px 20px; gap: 6px; background: var(--field); padding: 8px; border-radius: 7px; text-align: left; font-size: 12px; font-weight: 740; }
+.journey-leg svg { color: var(--train); }
+.journey-leg small { margin-left: auto; letter-spacing: 0; }
+.journey-leg[aria-pressed=true] { outline: 1px solid var(--train); }
+.transfer { display: grid; grid-template-columns: repeat(3,1fr); border-block: 1px solid var(--edge); padding: 11px 0; margin-top: 14px; }
+.transfer span { text-align: center; color: var(--muted); font-size: 11px; font-weight: 670; }
+.transfer span+span { border-left: 1px solid var(--edge); }
+.transfer b { display: block; font-size: 15px; font-weight: 780; color: var(--text); }
+.last-report { gap: 6px; margin: 10px 0; }
+.profile-detail { padding: 10px 0; border-block: 1px solid var(--edge); }
+.profile-detail summary { cursor: pointer; font-size: 12px; }
+.profile-detail b { float: right; text-transform: capitalize; color: var(--accent); }
+.profile-detail .riders { margin-top: 10px; }
+.alternatives article { background: var(--field); padding: 10px; font-size: 12px; margin-top: 7px; border-radius: 9px; }
+.alternatives article div+div { margin-top: 5px; }
+.alternatives button { font-size: 11px; }
+.alternatives small { margin-left: 0; letter-spacing: 0; font-size: 11px; }
+.scenario { margin-top: 15px; border-top: 1px solid var(--edge); padding-top: 10px; }
+.scenario select { width: 48%; margin: 0; }
+.legs i { width: 14px; height: 3px; background: #ffbc67; }
+.legs i+i { background: #9baaff; }
+[data-theme=light] .legs i { background: #bd5c07; }
+[data-theme=light] .legs i+i { background: #5457bf; }
+@media(min-width:761px) and (max-width:1100px) {
+  header { padding: 12px; }
+  header nav button { padding: 8px; }
+  header .search { width: 29vw; }
+  .app:has(.playback) aside.journey { max-height: calc(100% - 130px); }
+  .app:has(.train-card) aside.journey { display: none; }
+}
+@media(max-width:760px) {
+  header { gap: 8px; }
+  header h1 { font-size: 16px; gap: 6px; }
+  header .brand { width: 30px; height: 30px; }
+  header nav { gap: 0; padding: 3px; }
+  header nav button { padding: 8px; font-size: 11px; }
+  header .feed { position: absolute; top: 66px; right: 27px; z-index: 1; pointer-events: none; font-size: 10px; }
+  .search input { padding-right: 95px; }
+  .journey, .journey.folded { width: calc(100% - 24px); }
+  .journey .j-head { padding: 12px 15px; }
+  .j-head strong { font-size: 16px; }
+  .app:has(.playback) aside.journey { max-height: calc(100% - 145px); }
+  .j-body, .planner { padding: 12px 14px 16px; }
+  .planner input, .planner select { height: 42px; }
+  .journey-leg, .profile-options button, .alternatives button, .profile-detail summary { min-height: 36px; }
+  .profile-detail summary { line-height: 36px; }
+  .pin.DVG, .pin.HVR, .pin.TK, .pin.RRB, .pin.ASK, .pin.YPR { transform: translate(calc(-100% - 13px), -50%); }
+  :is(.pin.DVG,.pin.HVR,.pin.TK,.pin.RRB,.pin.ASK,.pin.YPR)::before { left: calc(100% + 13px); }
+}
+@media(max-width:360px) {
+  header { padding: 8px; gap: 6px; }
+  header h1 { font-size: 15px; }
+  .journey .j-head { gap: 6px; padding: 10px; }
+  .j-head strong { font-size: 14px; }
+  header .feed { top: 64px; }
+}
+.submit-area { position: sticky; bottom: 0; padding: 8px 0 12px; margin-bottom: -12px; background: var(--panel); }
+.submit-area .primary { margin-top: 5px; }
+.last-report + .last-report { margin-top: -4px; }
+@media (max-width: 760px) {
+  .submit-area { padding-bottom: 10px; }
+  .app:has(.playback) aside.journey:not(.folded) { max-height: calc(100% - 104px); }
+  .app:has(.journey:not(.folded)):not(:has(.train-card)) :is(.legend,.tools) { visibility: hidden; }
+  .planner .submit-area .primary { margin-top: 1px; }
+  .journey-date button { min-height: 32px; }
+  .journey-date { font-size: 10.5px; }
+  .planner { padding: 8px 15px 12px; }
+  .form-pair { gap: 9px; margin: 10px 0; }
+  .station-field { margin-bottom: 6px; }
+  .planner h4 { margin: 9px 0 6px; }
+  .planner .hint { font-size: 11px; line-height: 1.45; }
+}
+@media (min-width:1101px) and (max-width:1160px) {
+  .app:has(.journey) .playback { left: calc(50% + 130px); }
+}
