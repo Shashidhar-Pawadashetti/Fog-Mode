@@ -1,0 +1,42 @@
+import { z } from 'zod'
+
+const name = z.string().trim().min(1)
+const epoch = z.number().int().nonnegative()
+const km = z.number().nonnegative()
+export const riskState = z.enum(['CLEAR', 'AMBER', 'RED'])
+const service = z.object({ train: name, depEpoch: epoch, platform: name })
+
+export const tripSchema = z.object({
+  tripId: name,
+  state: riskState,
+  pMiss: z.number().min(0).max(1),
+  dataAgeMin: z.number().nonnegative(),
+  mode: z.enum(['simulated', 'live']),
+  interchange: z.object({ station: name, distanceKm: km }),
+  leg1: z.object({
+    train: name,
+    delayMin: z.number(),
+    etaEpoch: epoch,
+    lastReportEpoch: epoch,
+    positionKm: km,
+    positionIsLive: z.boolean(),
+  }),
+  leg2: service.extend({ positionKm: km }),
+  nextServices: z.array(service),
+})
+
+export type RiskState = z.infer<typeof riskState>
+export type TripState = z.infer<typeof tripSchema>
+export type NextService = z.infer<typeof service>
+export type RiderProfile = 'normal' | 'luggage' | 'step-free'
+
+export interface SimulatorRequests {
+  delay: { tripId: string; addMinutes: number }
+  freeze: { tripId: string; freeze: boolean }
+  reset: { tripId: string }
+}
+
+export interface TripService {
+  getState(tripId: string, signal?: AbortSignal): Promise<TripState>
+  simulate<K extends keyof SimulatorRequests>(action: K, request: SimulatorRequests[K]): Promise<void>
+}
