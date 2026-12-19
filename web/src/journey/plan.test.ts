@@ -24,7 +24,7 @@ it('trims the trains to passenger stops and preserves the interchange across mid
   const [a,b] = sim.trains
   expect(a.run.stops.map(s=>s.name)).toEqual(['Dharwad','Hubballi'])
   expect(b.run.stops.map(s=>s.name)).toEqual(['Hubballi','Haveri'])
-  expect(a.run.stops.at(-1)?.km).toBe(142.107)
+  expect(a.run.stops.at(-1)?.km).toBe(142)
   expect(time(sim.epoch)).toBe('23:57')
   expect(isoDate(simulationTiming(sim).scheduledIn)).not.toBe(plan.date)
 })

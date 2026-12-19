@@ -123,3 +123,6 @@
 @media (min-width: 761px) and (max-width: 900px) {
   .app:has(.train-card) .corridor { display: none; }
 }
+
+.api-train { background: #10243c; border: 2px solid #79dcff; border-radius: 8px; color: white; padding: 4px 8px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.api-train.estimated { border-style: dashed; opacity: .85; }

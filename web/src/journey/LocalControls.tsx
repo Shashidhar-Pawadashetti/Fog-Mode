@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { createTrip } from '../api/create'
-import { trips } from '../api/service'
+import { integration, trips } from '../api/service'
 import type { RiderProfile, TripState } from '../api/contract'
 import { useJourney } from './store'
 import './local.css'
@@ -21,7 +21,7 @@ export function LocalControls({ trip }: { trip: TripState }) {
     setError('')
     try {
       const result = await task()
-      useJourney.setState({ trip: result })
+      useJourney.setState({ trip: result, refreshError: undefined })
     } catch (e) {
       setError((e instanceof Error ? e.message : 'Request failed') + ' Showing the previous snapshot. Refresh before retrying.')
     } finally {
@@ -43,8 +43,8 @@ export function LocalControls({ trip }: { trip: TripState }) {
   }
 
   return <fieldset className="local-api" disabled={busy}>
-    <legend>Local API / {example ? 'Example snapshot' : 'Simulated trip'}</legend>
-    <p className="hint">L1 to L2 via Hubballi. Local evaluation only. No email delivery.</p>
+    <legend>{integration ? "Local API" : "Cloud API"} / {example ? 'Example snapshot' : 'Simulated trip'}</legend>
+    <p className="hint">L1 to L2 via Hubballi. {integration ? "Local evaluation only. No email delivery." : "Simulator controls; SNS delivery depends on the deployed subscription."}</p>
     {!example && <>
       <div className="local-actions">
         <button onClick={() => update('delay',12)}>+12 min</button>
@@ -67,7 +67,7 @@ export function LocalControls({ trip }: { trip: TripState }) {
         const result = await createTrip(profile,arrival,gap)
         setFrozen(false)
         return result
-      })}>Create local trip</button>
+      })}>{integration ? "Create local trip" : "Create trip"}</button>
     </details>
     {busy && <p role="status">Updating trip...</p>}
     {error && <p role="alert">{error}</p>}

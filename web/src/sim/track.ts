@@ -1,5 +1,6 @@
 import { bearing, distance } from '@turf/turf'
 import type { LineString } from 'geojson'
+import type { Network } from '../rail'
 
 export type Point = [number, number]
 export type Direction = 1 | -1
@@ -9,10 +10,21 @@ export class Track {
   private readonly km: number[] = [0]
   readonly length: number
 
-  constructor(private readonly line: LineString) {
+  constructor(private readonly line: LineString, network?: Network) {
     const points = line.coordinates
     for (let i = 1; i < points.length; i++) {
       this.km.push(this.km[i-1] + distance(points[i-1], points[i]))
+    }
+    if (network) {
+      const hub = network.stations.find(s => s.code === 'UBL')
+      const geoHub = hub?.geometryKm
+      const officialHub = hub?.km
+      const geoEnd = this.km.at(-1)!
+      if (geoHub == null || officialHub == null || geoHub <= 0 || geoHub >= geoEnd) throw Error('Invalid corridor calibration')
+      for (let i = 0; i < this.km.length; i++) {
+        const k = this.km[i]
+        this.km[i] = k <= geoHub ? k * officialHub / geoHub : officialHub + (k - geoHub) * (network.totalKm - officialHub) / (geoEnd - geoHub)
+      }
     }
     this.length = this.km.at(-1)!
     if (!this.length) throw Error('Empty corridor')

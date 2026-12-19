@@ -6,9 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-backend = root / ".cache/phase6/backend"
-if not backend.exists():
-    backend = root.parent / "backend"
+backend = root.parent / "backend"
 sys.path[:0] = [str(backend / name) for name in ("src", "tests")]
 for key in list(os.environ):
     if key.startswith("AWS_"):

@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { ArrowRight, ChevronDown, ChevronUp, Clock3, Pencil, Radio, Route, TrainFront } from 'lucide-react'
 import type { RiskState, TripState } from '../api/contract'
 import { LocalControls } from './LocalControls'
-import { isMock, integration } from '../api/service'
+import { isMock, integration, apiControls } from '../api/service'
 import { useRail, type Network } from '../rail'
 import { schedule } from '../sim/motion'
 import { alternatives, fixtureTiming, isoDate, time, transfer, type Plan, type Timing } from './plan'
@@ -130,15 +130,17 @@ function Monitor({ trip, plan, network }: { trip: TripState; plan: Plan; network
 }
 
 function ExistingTrip({ trip }: { trip: TripState }) {
+  const refreshError = useJourney(s => s.refreshError)
   return <div className="j-body"><Risk trip={trip}/>
     <h4>{trip.interchange.station} · IST</h4>
     <p>{trip.leg1.train} arrives {time(trip.leg1.etaEpoch)} · {difference(trip.leg1.delayMin*60)}</p>
     <p>{trip.leg2.train} departs {time(trip.leg2.depEpoch)} · PL {trip.leg2.platform}</p>
-    <p className="hint">Last report {time(trip.leg1.lastReportEpoch,true)}. {integration ? 'Backend distances use test data.' : 'Existing API trip.'}</p>
+    <p className="hint">Last report {time(trip.leg1.lastReportEpoch,true)}. {integration ? 'Local simulator.' : 'API trip.'}</p>
     <h4>Next services</h4>
     {trip.nextServices.map(s => <p key={s.train+s.depEpoch}>{s.train} · {time(s.depEpoch)} · PL {s.platform}</p>)}
     {!trip.nextServices.length && <p>No alternatives reported.</p>}
-    {integration ? <LocalControls trip={trip}/> : <button className="quiet" onClick={() => void useJourney.getState().load()}>Refresh trip</button>}
+    {refreshError && <p role="alert">{refreshError}</p>}
+    {apiControls ? <LocalControls trip={trip}/> : <button className="quiet" onClick={() => void useJourney.getState().refresh()}>Refresh trip</button>}
   </div>
 }
 

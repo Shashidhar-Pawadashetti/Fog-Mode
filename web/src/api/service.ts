@@ -55,8 +55,11 @@ export function httpService(template = '', base = ''): TripService {
 
 const env = import.meta.env
 export const integration = env.MODE === 'integration'
-export const isMock = !integration && env.VITE_DATA_SOURCE !== 'http'
-export const tripId = integration ? 'mock' : env.VITE_TRIP_ID || 't1'
+export const cloudDemo = env.MODE === 'cloud'
+export const apiControls = integration || cloudDemo || !!env.VITE_API_BASE_URL
+export const apiBase = integration || cloudDemo ? '/api' : env.VITE_API_BASE_URL
+export const isMock = !integration && !cloudDemo && env.VITE_DATA_SOURCE !== 'http'
+export const tripId = integration || cloudDemo ? 'mock' : env.VITE_TRIP_ID || 't1'
 export const trips = isMock
   ? mockService(riskState.catch('CLEAR').parse(env.VITE_MOCK_STATE))
-  : integration ? httpService('/api/trip-state/{tripId}', '/api') : httpService(env.VITE_TRIP_STATE_URL, env.VITE_API_BASE_URL)
+  : integration || cloudDemo ? httpService('/api/trip-state/{tripId}', '/api') : httpService(env.VITE_TRIP_STATE_URL, env.VITE_API_BASE_URL)

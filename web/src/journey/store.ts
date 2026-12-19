@@ -18,13 +18,16 @@ interface JourneyState {
   editing: boolean
   collapsed: boolean
   load: (scenario?: RiskState) => Promise<void>
+  refresh: () => Promise<void>
+  refreshing: boolean
+  refreshError?: string
   monitor: (plan: Plan) => void
   showTrain: (index: number | null) => void
 }
 
 let request = 0
-export const useJourney = create<JourneyState>((set) => ({
-  loading: true, rider: 'normal', reverse: false, active: null, view: 'journey', editing: false,
+export const useJourney = create<JourneyState>((set, get) => ({
+  loading: true, refreshing: false, rider: 'normal', reverse: false, active: null, view: 'journey', editing: false,
   collapsed: typeof window !== 'undefined' && window.innerWidth <= 760,
   async load(scenario) {
     const id = ++request
@@ -35,6 +38,20 @@ export const useJourney = create<JourneyState>((set) => ({
       if (id === request) set({ trip, reverse: false, loading: false, timing: undefined, active: null })
     } catch {
       if (id === request) set({ error: 'Trip unavailable. Check your connection and API settings.', loading: false })
+    }
+  },
+  async refresh() {
+    const previous = get().trip
+    if (isMock || !previous || get().loading || get().refreshing) return
+    set({ refreshing: true })
+    try {
+      const trip = await trips.getState(previous.tripId === 't1' && tripId === 'mock' ? 'mock' : previous.tripId)
+      // Ignore a response for a trip that was replaced or mutated mid-request.
+      if (get().trip === previous) set({ trip, refreshError: undefined })
+    } catch {
+      if (get().trip === previous) set({ refreshError: 'Refresh failed. Showing the last received snapshot.' })
+    } finally {
+      set({ refreshing: false })
     }
   },
   monitor(plan) {

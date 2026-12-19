@@ -9,6 +9,8 @@ try {
   page.on('response',r => { if (r.url().includes('/api/') && !r.ok()) errors.push(r.url()) })
   await page.goto('http://127.0.0.1:5174/',{waitUntil:'domcontentloaded'})
   await page.locator('.risk[data-state="AMBER"]').first().waitFor()
+  await page.locator('.api-train').first().waitFor()
+  assert.equal(await page.locator('.api-train').count(), 2)
   const button = name => page.getByRole('button',{name,exact:true})
   async function step(name,state) {
     const response = page.waitForResponse(r=>r.url().includes(name==='Create local trip'?'/api/create-trip':'/api/trip-state/'))

@@ -117,4 +117,11 @@ mkdirSync('public/data', { recursive: true })
 const save = (file, value) => writeFileSync('public/data/' + file, JSON.stringify(value) + '\n')
 save('tracks.geojson', { type: 'MultiLineString', coordinates: tracks })
 save('corridor.geojson', corridor.geometry)
-save('stations.json', { asOf: data.osm3s.timestamp_osm_base, totalKm: round(total), stations })
+// Official published whole-km timetable anchors; retain OSM geometry distance.
+const hubKm = stops.find(s => s.code === 'UBL').km
+const terminalKm = stops.at(-1).km
+for (const s of stops) {
+  s.geometryKm = s.km
+  s.km = round(s.km <= hubKm ? s.km * 142 / hubKm : 142 + (s.km - hubKm) * 469 / (terminalKm - hubKm))
+}
+save('stations.json', { asOf: data.osm3s.timestamp_osm_base, totalKm: 611, geometryTotalKm: round(total), stations })

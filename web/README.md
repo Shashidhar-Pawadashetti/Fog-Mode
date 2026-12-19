@@ -37,8 +37,8 @@ The data in `public/data` is derived from [OpenStreetMap contributors](https://w
 | Station | Code | km from origin |
 | --- | --- | ---: |
 | Belagavi | BGM | 0 |
-| Hubballi | UBL | 142.107 |
-| KSR Bengaluru | SBC | 611.694 |
+| Hubballi | UBL | 142 |
+| KSR Bengaluru | SBC | 611 |
 
 Use this same distance axis for both legs, including `interchange.distanceKm` and `positionKm`. These are measured distances for the selected demo alignment, not official railway chainage. The 85 nearby stations and halts describe geography. A service timetable may skip stations.
 
@@ -93,3 +93,8 @@ Select Hubballi's colored ring for the current P(miss). The alert uses only the 
 ## Next phase
 
 Confirm backend endpoints, test real API failures and rehearse integration with the team.
+
+### Corridor distance reference
+Indian Railways [Southern Zone timetable, 15 August 2018, PDF page 144](https://sr.indianrailways.gov.in/cris/uploads/files/1536216488446-South-Zone-Timetable-2018.pdf#page=144) lists Hubballi at 469 km and Belagavi at 611 km from KSR Bengaluru. The BGM-origin axis is 0 / 142 / 611 km. These are published whole-kilometre timetable figures, not a verified current 2026 timetable. OSM geometry length is separately retained as geometryKm; intermediate distances are interpolated estimates, not official station chainages.
+
+For the signed AWS demo, run the backend cloud_proxy.py as described in backend/README.md, then run npm run dev -- --mode cloud. The browser polls the current trip every 15 seconds, retains the previous snapshot on refresh failure, and renders backend-reported/estimated positions. The estimated cone is an illustrative speed bound, not a calibrated probability. This mode is loopback-only; mock mode remains the default.

@@ -6,21 +6,21 @@
   "mode": "simulated",
   "interchange": {
     "station": "Hubballi",
-    "distanceKm": 142.107
+    "distanceKm": 142
   },
   "leg1": {
     "train": "L1",
     "delayMin": 37,
     "etaEpoch": 1797698220,
     "lastReportEpoch": 1797694260,
-    "positionKm": 105.107,
+    "positionKm": 105.028,
     "positionIsLive": false
   },
   "leg2": {
     "train": "L2",
     "depEpoch": 1797697800,
     "platform": "3",
-    "positionKm": 142.107
+    "positionKm": 142
   },
   "nextServices": [
     {

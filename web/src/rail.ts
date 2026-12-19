@@ -8,10 +8,12 @@ export interface Station {
   kind: 'station' | 'halt'
   point: [number, number]
   km?: number
+  geometryKm?: number
 }
 export interface Network {
   asOf: string
   totalKm: number
+  geometryTotalKm: number
   stations: Station[]
 }
 export const anchors = ['BGM', 'UBL', 'SBC']

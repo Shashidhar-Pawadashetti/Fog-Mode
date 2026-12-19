@@ -5,6 +5,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { anchors, title, useRail, type Network, type Station } from './rail'
 import { isMock } from './api/service'
 import { Trains } from './sim/Trains'
+import { ApiTrains } from './sim/ApiTrains'
 import { useJourney } from './journey/store'
 import type { LineString } from 'geojson'
 import { lineSliceAlong, lineString } from '@turf/turf'
@@ -121,7 +122,7 @@ export default function RailMap({ network }: { network: Network }) {
       for (const i of [0,1]) {
         const id = 'leg-' + i
         spec.sources[id] = { type: 'geojson', tolerance: .1,
-          data: lineSliceAlong(path, stops[i].km!, stops[i+1].km!) }
+          data: lineSliceAlong(path, stops[i].geometryKm!, stops[i+1].geometryKm!) }
         spec.layers.splice(spec.layers.findIndex(layer => layer.id === 'dots'), 0, {
           id, source: id, type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' },
           paint: { 'line-color': (dark ? ['#ffbc67','#9baaff'] : ['#bd5c07','#5457bf'])[i],
@@ -171,6 +172,7 @@ export default function RailMap({ network }: { network: Network }) {
   return <>
     <div ref={container} data-risk={trip?.state} className="absolute inset-0" aria-label="Karnataka railway map" />
     {ready && isMock && <Trains key={String(demo)} map={ready} network={network}/>}
+    {ready && !isMock && line && trip && <ApiTrains map={ready} network={network} line={line} trip={trip}/>}
     {error && <div className="map-warning panel" role="alert">{error}</div>}
     <div className="tools grid gap-3 absolute right-5">
       <button className="panel square" title="Fit corridor" aria-label="Fit corridor" onClick={() => select(null)}><Maximize size={18}/></button>

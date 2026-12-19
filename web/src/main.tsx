@@ -116,6 +116,9 @@ function App() {
       setNetwork(data)
     }).catch(() => setFailed(true))
     void useJourney.getState().load()
+    if (isMock) return
+    const timer = window.setInterval(() => void useJourney.getState().refresh(), 15000)
+    return () => window.clearInterval(timer)
   }, [])
   return <div className="app" data-theme={dark ? 'dark' : 'light'}>
     <header className="flex items-center justify-between">

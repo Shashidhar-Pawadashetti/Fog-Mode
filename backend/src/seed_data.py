@@ -1,8 +1,8 @@
-"""Synthetic demo seeds. Corridor distances must be synchronized with /web."""
+"""Demo seeds. Distances from Indian Railways Southern Zone timetable 2018, route via UBL; BGM origin."""
 STATIONS = [
     {"stationId": "BGM", "name": "Belagavi", "distanceKm": 0, "walkMean": 5, "walkSpread": 2, "platformChangeProb": .1},
-    {"stationId": "UBL", "name": "Hubballi", "distanceKm": 71, "walkMean": 6, "walkSpread": 2, "platformChangeProb": .15},
-    {"stationId": "SBC", "name": "Bengaluru", "distanceKm": 475, "walkMean": 9, "walkSpread": 3, "platformChangeProb": .15},
+    {"stationId": "UBL", "name": "Hubballi", "distanceKm": 142, "walkMean": 6, "walkSpread": 2, "platformChangeProb": .15},
+    {"stationId": "SBC", "name": "Bengaluru", "distanceKm": 611, "walkMean": 9, "walkSpread": 3, "platformChangeProb": .15},
 ]
 SERVICES = [
     {"routeId": "UBL-SBC", "offsetMin": 0, "train": "L2", "platform": "3"},
