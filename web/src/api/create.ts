@@ -34,3 +34,31 @@ export async function submit(payload: ReturnType<typeof requestFor>) {
   })
   return tripSchema.parse(await response.json())
 }
+
+export const trainOption = z.object({
+  train: z.string(), name: z.string(), journeyDate: z.string(),
+  scheduledDepartureEpoch: z.number(), scheduledArrivalEpoch: z.number(),
+})
+export type TrainOption = z.infer<typeof trainOption>
+
+export async function searchTrains(from: string, to: string, date: string) {
+  if (!apiBase) throw Error('Configure VITE_API_BASE_URL')
+  const response = await checkedFetch(apiBase.replace(/\/$/, '') + '/planner/trains', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({from, to, date}),
+  })
+  return z.object({trains: z.array(trainOption)}).parse(await response.json()).trains
+}
+
+export async function createLiveTrip(mode: 'live'|'hybrid'|'replay', route: TripRoute, profile: RiderProfile,
+  first: TrainOption, firstDate: string, second: TrainOption, secondDate: string, email: string) {
+  if (!apiBase) throw Error('Configure VITE_API_BASE_URL')
+  const leg = (option: TrainOption, boardingDate: string) => ({
+    train: option.train, journeyDate: option.journeyDate, boardingDate,
+  })
+  const response = await checkedFetch(apiBase.replace(/\/$/, '') + '/create-trip', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({mode, ...route, riderProfile: profile, leg1: leg(first, firstDate),
+      leg2: leg(second, secondDate), ...(mode === 'live' && email.trim() ? {email:email.trim()} : {})}),
+  })
+  return tripSchema.parse(await response.json())
+}

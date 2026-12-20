@@ -80,7 +80,7 @@ export function fixtureTiming(plan: Plan, runs: Run[], trip: TripState): Timing 
   const now = startEpoch(plan)
   const scheduledIn = now + runs[0].stops.at(-1)!.arrival
   const scheduledOut = now + runs[1].stops[0].departure
-  return { now, start: now, scheduledIn, estimatedIn: scheduledIn + trip.leg1.delayMin*60,
+  return { now, start: now, scheduledIn, estimatedIn: scheduledIn + (trip.leg1.delayMin ?? 0)*60,
     scheduledOut, estimatedOut: scheduledOut, end: now + runs[1].stops.at(-1)!.arrival,
     secondReported: now, secondFrozen: false, secondDelay: 0, reported: now, frozen: false, departed: false }
 }

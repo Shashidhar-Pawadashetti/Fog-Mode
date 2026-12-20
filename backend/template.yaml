@@ -1,7 +1,21 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Fog Mode backend demo - simulator only
+Description: Fog Mode backend - simulated by default, opt-in RailRadar
 Parameters:
+  FeedMode:
+    Type: String
+    Default: simulated
+    AllowedValues: [simulated, live, hybrid]
+  RailRadarKeyParameter:
+    Type: String
+    Default: /fog-mode/railradar/api-key
+    AllowedPattern: '^/[A-Za-z0-9_./-]+$'
+    Description: Name of an existing SSM SecureString, never the API key itself.
+  RailRadarBillingPeriod:
+    Type: String
+    Default: unconfigured
+    AllowedPattern: '^[A-Za-z0-9_-]{1,64}$'
+    Description: Stable quota period identifier; change only after confirmed provider billing reset.
   DemoOperatorArn:
     Type: String
     Default: ''
@@ -38,6 +52,9 @@ Globals:
     MemorySize: 256
     Environment:
       Variables:
+        FEED_MODE: !Ref FeedMode
+        RAILRADAR_KEY_PARAMETER: !Ref RailRadarKeyParameter
+        RAILRADAR_BILLING_PERIOD: !Ref RailRadarBillingPeriod
         TRIPS_TABLE: !Ref Trips
         FEED_TABLE: !Ref FeedCache
         STATIONS_TABLE: !Ref Stations
@@ -82,6 +99,7 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FogApi}/dev/GET/trip-state/*'
                   - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FogApi}/dev/POST/create-trip'
+                  - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FogApi}/dev/POST/planner/trains'
                   - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FogApi}/dev/POST/sim/delay'
                   - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FogApi}/dev/POST/sim/freeze'
                   - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FogApi}/dev/POST/sim/reset'
@@ -149,6 +167,29 @@ Resources:
           KeyType: HASH
         - AttributeName: offsetMin
           KeyType: RANGE
+  PlannerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.planner_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FeedCache
+      Events:
+        Search:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FogApi
+            Path: /planner/trains
+            Method: post
+  PlannerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${PlannerFunction}'
+      RetentionInDays: 7
   CreateTripFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -158,6 +199,10 @@ Resources:
           ALERT_EMAIL_HASHES: !Ref AlertEmailHashes
           ALERT_TOPIC_ARN: !Ref Alerts
       Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
         - Statement:
             - Effect: Allow
               Action: sns:Subscribe
@@ -217,6 +262,10 @@ Resources:
     Properties:
       Handler: app.simulator_handler
       Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
         - DynamoDBCrudPolicy:
             TableName: !Ref Trips
         - DynamoDBCrudPolicy:
@@ -245,6 +294,10 @@ Resources:
     Properties:
       Handler: app.poller
       Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
         - Statement:
             - Effect: Allow
               Action:

@@ -76,14 +76,14 @@ export class Simulation {
 
   constructor(private readonly network: Network, readonly trip: TripState, readonly plan?: Plan) {
     // Illustrative 08:00 IST start on the fixture's service date.
-    this.epoch = plan ? startEpoch(plan) : Math.floor((trip.leg1.etaEpoch + 19800) / 86400)*86400 + 9000
+    this.epoch = plan ? startEpoch(plan) : Math.floor(((trip.leg1.etaEpoch ?? 0) + 19800) / 86400)*86400 + 9000
     this.trains = this.createTrains()
   }
 
   private createTrains() {
     const trains = schedule(this.network, this.trip, this.reverse, this.plan).map(run => new Train(run, this.epoch))
-    if (this.plan && !this.reverse && this.trip.leg1.delayMin > 0) {
-      trains[0].actual.holdUntil = this.trip.leg1.delayMin * 60
+    if (this.plan && !this.reverse && (this.trip.leg1.delayMin ?? 0) > 0) {
+      trains[0].actual.holdUntil = (this.trip.leg1.delayMin ?? 0) * 60
       trains[0].publish(0)
     }
     return trains

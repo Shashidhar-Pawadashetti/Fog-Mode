@@ -14,11 +14,12 @@ export interface Trace {
   previous?:TripState['state']
 }
 export function record(old:Trace,t:TripState,profile:RiderProfile,at=Date.now()):Trace {
+  if (t.pMiss === null || t.riskAvailable === false) return old
   const rule = profiles[profile]
   const previous = old.previous
   return {
     samples:[...old.samples.slice(-119),{at,risk:Math.round(t.pMiss*10000)/100}],
-    baseline:old.baseline ?? (t.leg1.delayMin > rule.walk+rule.buffer ? at : undefined),
+    baseline:old.baseline ?? ((t.leg1.delayMin ?? 0) > rule.walk+rule.buffer ? at : undefined),
     fog:old.fog ?? (t.state !== 'CLEAR' ? at : undefined),
     notice:previous && previous !== t.state ? { ...t, previousState:previous } : old.notice,
     previous:t.state,

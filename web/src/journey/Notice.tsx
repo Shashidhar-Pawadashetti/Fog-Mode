@@ -8,7 +8,7 @@ export function Notice(){
     {t && <div className="panel" data-risk={t.state}>
       <button aria-label="Dismiss alert" onClick={()=>useWatch.setState(s=>({trace:{...s.trace,notice:undefined}}))}>×</button>
       <strong>{t.state === 'CLEAR' ? 'Connection risk recovered' : eased ? 'Risk decreased' : 'Risk increased'}</strong>
-      <div>{t.previousState} → {t.state} · {Math.round(t.pMiss*100)}% miss probability</div>
+      <div>{t.previousState} → {t.state} · {Math.round((t.pMiss ?? 0)*100)}% miss probability</div>
       <div>Report age at change · {t.dataAgeMin} min</div>
       {t.state !== 'CLEAR' && t.nextServices.length > 0 &&
         <div>Next services · {t.nextServices.map(n=>n.train+' '+time(n.depEpoch)+' IST').join(', ')}</div>}
