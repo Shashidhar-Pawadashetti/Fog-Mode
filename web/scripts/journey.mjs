@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 mkdirSync('.cache',{recursive:true})
 const preview = process.argv.includes('--preview')
-  ? await (await import('vite')).preview({ preview: { host: '127.0.0.1', port: 4173, strictPort: true } })
+  ? await (await import('vite')).preview({ mode: 'mock', preview: { host: '127.0.0.1', port: 4173, strictPort: true } })
   : null
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-unsafe-swiftshader'] })
 const errors = []

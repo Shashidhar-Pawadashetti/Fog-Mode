@@ -1,24 +1,31 @@
-import type { RiderProfile } from './contract'
+import { z } from 'zod'
+import type { RiderProfile, TripRoute } from './contract'
 import { apiBase, checkedFetch } from './service'
 import { tripSchema } from './contract'
 
-export function requestFor(profile: RiderProfile, now: number, arrivalMin = 10, gapMin = 20) {
+export function requestFor(profile: RiderProfile, now: number, arrivalMin = 10, gapMin = 20, email = '', route?: TripRoute) {
   if (![now, arrivalMin, gapMin].every(Number.isInteger) ||
       arrivalMin < 1 || arrivalMin > 1440 || gapMin < 1 || gapMin > 360)
     throw new Error('Check arrival and transfer minutes.')
+  if (route && new Set([route.originId, route.interchangeId, route.destinationId]).size !== 3)
+    throw new Error('Choose three different stations.')
   const arrival = now + arrivalMin * 60
+  const recipient = email.trim()
+  if (recipient && !z.email().max(254).safeParse(recipient).success)
+    throw new Error('Enter a valid email address or leave it blank.')
   return {
+    ...(recipient && { email: recipient }),
     leg1: { train: 'L1', scheduledArrivalEpoch: arrival },
     leg2: { train: 'L2', scheduledDepartureEpoch: arrival + gapMin * 60, platform: '3' },
-    interchangeId: 'UBL', riderProfile: profile,
+    ...(route ?? { interchangeId: 'UBL' }), riderProfile: profile,
   }
 }
 
-export async function createTrip(profile: RiderProfile, arrival: number, gap: number) {
+export async function createTrip(profile: RiderProfile, arrival: number, gap: number, email = '', route?: TripRoute) {
   if (!apiBase) throw Error('Configure VITE_API_BASE_URL')
   const response = await checkedFetch(apiBase.replace(/\/$/, '') + '/create-trip', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(requestFor(profile, Math.floor(Date.now()/1000), arrival, gap)),
+    body: JSON.stringify(requestFor(profile, Math.floor(Date.now()/1000), arrival, gap, email, route)),
   })
   return tripSchema.parse(await response.json())
 }

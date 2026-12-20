@@ -4,7 +4,7 @@ import fixture from '../../mocks/clear.json'
 import { useJourney } from './store'
 
 const { getState } = vi.hoisted(() => ({ getState: vi.fn() }))
-vi.mock('../api/service', () => ({ isMock: false, trips: { getState }, tripId: 'mock', mockService: vi.fn() }))
+vi.mock('../api/service', () => ({ isMock: false, trips: { getState }, tripId: '', mockService: vi.fn() }))
 const snapshot = { ...fixture, tripId: 'created-trip' } as TripState
 
 beforeEach(() => {
@@ -12,7 +12,15 @@ beforeEach(() => {
   useJourney.setState({ trip: snapshot, loading: false, refreshing: false, refreshError: undefined })
 })
 
-it('refreshes the current created trip rather than the initial mock ID', async () => {
+it('starts without an example trip or an implicit API call', async () => {
+  useJourney.setState({ trip: undefined })
+  await useJourney.getState().load()
+  await useJourney.getState().refresh()
+  expect(getState).not.toHaveBeenCalled()
+  expect(useJourney.getState().loading).toBe(false)
+})
+
+it('refreshes the current created trip by its actual ID', async () => {
   const updated = { ...snapshot, state: 'RED', pMiss: .95 }
   getState.mockResolvedValue(updated)
   await useJourney.getState().refresh()

@@ -5,6 +5,7 @@ import { LocalControls } from './LocalControls'
 import { isMock, integration, apiControls } from '../api/service'
 import { useRail, type Network } from '../rail'
 import { schedule } from '../sim/motion'
+import { staleMinutes } from '../sim/fog'
 import { alternatives, fixtureTiming, isoDate, time, transfer, type Plan, type Timing } from './plan'
 import { Planner, Profiles } from './Planner'
 import { useJourney } from './store'
@@ -23,13 +24,15 @@ const headlines = {
 export function Risk({ trip, compact=false }: { trip: TripState; compact?: boolean }) {
   const [status, advice] = guidance[trip.state]
   const simulated = isMock || trip.mode === 'simulated'
+  const stale = trip.dataStale ?? trip.dataAgeMin >= staleMinutes
   return <div className="risk" role="status" aria-atomic="true" data-state={trip.state}>
     <div className="risk-title">
       <strong>{Math.round(trip.pMiss*100)}%</strong>
       <span>Miss probability<small>{simulated ? 'Simulated snapshot' : 'Reported risk'}</small></span>
       <b>{status}</b>
     </div>
-    <p><strong>{headlines[trip.state]}.</strong> {advice}</p>
+    <p><strong>{stale && trip.state === 'CLEAR' ? 'No risk alert' : headlines[trip.state]}.</strong> {advice}</p>
+    {!compact && stale && <p className="risk-stale">Stale telemetry. Check station updates before relying on this estimate.</p>}
     {!compact && <p className="risk-age">Snapshot age {trip.dataAgeMin} min · {trip.leg1.positionIsLive ? 'Reported fix' : 'Estimated position, greater uncertainty'}</p>}
   </div>
 }
@@ -129,18 +132,24 @@ function Monitor({ trip, plan, network }: { trip: TripState; plan: Plan; network
   </div>
 }
 
-function ExistingTrip({ trip }: { trip: TripState }) {
+function ApiJourney({ trip, network }: { trip?: TripState; network: Network }) {
   const refreshError = useJourney(s => s.refreshError)
-  return <div className="j-body"><Risk trip={trip}/>
-    <h4>{trip.interchange.station} · IST</h4>
-    <p>{trip.leg1.train} arrives {time(trip.leg1.etaEpoch)} · {difference(trip.leg1.delayMin*60)}</p>
-    <p>{trip.leg2.train} departs {time(trip.leg2.depEpoch)} · PL {trip.leg2.platform}</p>
-    <p className="hint">Last report {time(trip.leg1.lastReportEpoch,true)}. {integration ? 'Local simulator.' : 'API trip.'}</p>
-    <h4>Next services</h4>
-    {trip.nextServices.map(s => <p key={s.train+s.depEpoch}>{s.train} · {time(s.depEpoch)} · PL {s.platform}</p>)}
-    {!trip.nextServices.length && <p>No alternatives reported.</p>}
-    {refreshError && <p role="alert">{refreshError}</p>}
-    {apiControls ? <LocalControls trip={trip}/> : <button className="quiet" onClick={() => void useJourney.getState().refresh()}>Refresh trip</button>}
+  return <div className="j-body">
+    {trip && <>
+      <Risk trip={trip}/>
+      {trip.route && <p className="route-summary">{trip.route.originId} → {trip.route.interchangeId} → {trip.route.destinationId}</p>}
+      <h4>{trip.interchange.station} · IST</h4>
+      <p>{trip.leg1.train} arrives {time(trip.leg1.etaEpoch)} · {difference(trip.leg1.delayMin*60)}</p>
+      <p>{trip.leg2.train} departs {time(trip.leg2.depEpoch)} · PL {trip.leg2.platform}</p>
+      <p className="hint">Last report {time(trip.leg1.lastReportEpoch,true)}. {integration ? 'Local simulator.' : 'API trip.'}</p>
+      <h4>Next services · Simulated</h4>
+      {trip.nextServices.map(s => <p key={s.train+s.depEpoch}>{s.train} · {time(s.depEpoch)} · PL {s.platform}</p>)}
+      {!trip.nextServices.length && <p>No alternatives reported.</p>}
+      {refreshError && <p role="alert">{refreshError}</p>}
+    </>}
+    {apiControls ? <LocalControls trip={trip} network={network}/> : trip
+      ? <button className="quiet" onClick={() => void useJourney.getState().refresh()}>Refresh trip</button>
+      : <p role="alert">Configure VITE_TRIP_ID to monitor an existing trip.</p>}
   </div>
 }
 
@@ -152,7 +161,7 @@ export function JourneyPanel({ network }: { network: Network }) {
   const editing = useJourney(s => s.editing)
   const collapsed = useJourney(s => s.collapsed)
   const monitoring = !isMock || (plan && !editing)
-  const heading = monitoring ? 'Connection monitor' : 'Plan your journey'
+  const heading = !trip && apiControls ? 'Create a connection' : monitoring ? 'Connection monitor' : 'Plan your journey'
   return <aside className={'panel journey '+(collapsed ? 'folded':'')} aria-label="Journey panel">
     <button className="j-head" aria-expanded={!collapsed} onClick={() => useJourney.setState({collapsed:!collapsed})}>
       <span className="j-icon">{monitoring ? <Clock3 size={18}/> : <Route size={18}/>}</span>
@@ -162,9 +171,9 @@ export function JourneyPanel({ network }: { network: Network }) {
     </button>
     <div className="j-content" hidden={collapsed}>
       {loading ? <p className="j-body" role="status">Loading journey…</p> :
-        error || !trip ? <div className="j-body" role="alert">{error || 'No trip available.'}
+        error || (isMock && !trip) ? <div className="j-body" role="alert">{error || 'No trip available.'}
           <button className="quiet" onClick={() => void useJourney.getState().load()}>Retry</button></div> :
-        !isMock ? <ExistingTrip trip={trip}/> :
+        !isMock || !trip ? <ApiJourney trip={trip} network={network}/> :
         plan && !editing ? <Monitor network={network} plan={plan} trip={trip}/> :
         <Planner network={network} trip={trip}/>}
     </div>

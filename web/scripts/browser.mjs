@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 mkdirSync('.cache',{recursive:true})
 const preview = process.argv.includes('--preview')
-  ? await (await import('vite')).preview({ preview: { host: '127.0.0.1', port: 4173, strictPort: true } })
+  ? await (await import('vite')).preview({ mode: 'mock', preview: { host: '127.0.0.1', port: 4173, strictPort: true } })
   : null
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-unsafe-swiftshader'] })
 const errors = []
@@ -108,7 +108,7 @@ try {
   const input = page.getByRole('combobox',{ name:'Search stations' })
   await input.fill('UBL')
   await input.press('Enter')
-  assert.match(await page.locator('.detail').innerText(), /142.1 km/)
+  assert.match(await page.locator('.detail').innerText(), /142\.0 km/)
   await snap('selected')
   await page.getByLabel('Close station').click()
   await input.fill('Belgaum')
@@ -116,7 +116,7 @@ try {
   assert.match(await page.locator('.detail').innerText(), /Belagavi/)
   await input.fill('Mysuru')
   await input.press('Enter')
-  assert.match(await page.locator('.detail').innerText(), /Outside this corridor/)
+  assert.match(await page.locator('.detail').innerText(), /Outside the Karnataka demo corridor/)
   await page.getByLabel('Close station').click()
   await page.getByLabel('Dark mode').click()
   await page.setViewportSize({width:390,height:844})
@@ -138,7 +138,7 @@ try {
   await page.locator('.show-all').click()
   assert.equal(await page.locator('.stop').count(),85)
   await page.locator('.stop.SBC').click()
-  assert.match(await page.locator('.detail').innerText(), /611.7 km/)
+  assert.match(await page.locator('.detail').innerText(), /611\.0 km/)
   assert.deepEqual(errors,[])
   assert.equal(await page.locator('.map-warning').count(),0)
   console.log('Browser checks passed')

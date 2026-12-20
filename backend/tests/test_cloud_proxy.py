@@ -9,6 +9,20 @@ proxy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proxy)
 
 
+def test_demo_profile(monkeypatch):
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    assert proxy.demo_profile() == "fog-demo"
+    monkeypatch.setenv("AWS_PROFILE", "custom-demo")
+    assert proxy.demo_profile() == "custom-demo"
+
+
+def test_web_origin_is_limited_to_the_selected_loopback_port():
+    assert proxy.allowed_origin("http://127.0.0.1:5175", 5175)
+    assert proxy.allowed_origin("http://localhost:5175", 5175)
+    assert not proxy.allowed_origin("http://localhost:5174", 5175)
+    assert not proxy.allowed_origin("http://example.org:5175", 5175)
+
+
 def test_target_and_routes():
     assert proxy.parse_target("https://abc123.execute-api.ap-south-1.amazonaws.com/dev") == (
         "https://abc123.execute-api.ap-south-1.amazonaws.com/dev", "ap-south-1")
@@ -21,6 +35,8 @@ def test_target_and_routes():
     assert not proxy.allowed("GET", "/sim/delay")
     assert not proxy.allowed("GET", "/trip-state/../admin")
     assert not proxy.allowed("POST", "/admin")
+    with pytest.raises(ValueError, match="Route not allowed"):
+        proxy.api_request(None, "", "", "POST", "/admin")
 
 
 def test_signs_temporary_credentials():

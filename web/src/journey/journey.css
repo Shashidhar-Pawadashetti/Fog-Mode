@@ -54,6 +54,8 @@ header nav button[aria-pressed=true], .profile-options button[aria-pressed=true]
 .risk-title b { color: var(--risk); background: color-mix(in srgb,var(--risk) 13%,transparent); padding: 4px 9px; border-radius: 7px; font-size: 12px; }
 .risk p { font-size: 12px; margin-top: 6px; }
 .risk .risk-age { color: var(--muted); font-size: 10.5px; }
+.risk .risk-stale { font-weight: 750; padding: 8px; border: 1px solid currentColor; border-radius: 8px; color: #ffc573; }
+[data-theme=light] .risk .risk-stale { color: #9e5604; }
 .journey-line { position: relative; font-variant-numeric: tabular-nums; }
 .line-label { margin-bottom: 8px; }
 .line-label span { font-size: 10px; }
@@ -100,9 +102,9 @@ header nav button[aria-pressed=true], .profile-options button[aria-pressed=true]
   header .brand { width: 30px; height: 30px; }
   header nav { gap: 0; padding: 3px; }
   header nav button { padding: 8px; font-size: 11px; }
-  header .feed { position: absolute; top: 66px; right: 27px; z-index: 1; pointer-events: none; font-size: 10px; }
-  .search input { padding-right: 95px; }
-  .journey, .journey.folded { width: calc(100% - 24px); }
+  header .feed { position: absolute; top: 60px; right: 23px; z-index: 1; pointer-events: none; font-size: 10px; }
+  .search input { padding-right: 101px; }
+  .journey, .journey.folded { width: calc(100% - 24px); max-height: calc(100% - 90px); }
   .journey .j-head { padding: 12px 15px; }
   .j-head strong { font-size: 16px; }
   .app:has(.playback) aside.journey { max-height: calc(100% - 145px); }
@@ -118,7 +120,7 @@ header nav button[aria-pressed=true], .profile-options button[aria-pressed=true]
   header h1 { font-size: 15px; }
   .journey .j-head { gap: 6px; padding: 10px; }
   .j-head strong { font-size: 14px; }
-  header .feed { top: 64px; }
+  header .feed { top: 56px; }
 }
 .submit-area { position: sticky; bottom: 0; padding: 8px 0 12px; margin-bottom: -12px; background: var(--panel); }
 .submit-area .primary { margin-top: 5px; }
@@ -126,7 +128,7 @@ header nav button[aria-pressed=true], .profile-options button[aria-pressed=true]
 @media (max-width: 760px) {
   .submit-area { padding-bottom: 10px; }
   .app:has(.playback) aside.journey:not(.folded) { max-height: calc(100% - 104px); }
-  .app:has(.journey:not(.folded)):not(:has(.train-card)) :is(.legend,.tools) { visibility: hidden; }
+  .app:has(div:not([hidden]) > .journey:not(.folded)):not(:has(.train-card)) :is(.legend,.tools) { visibility: hidden; }
   .planner .submit-area .primary { margin-top: 1px; }
   .journey-date button { min-height: 32px; }
   .journey-date { font-size: 10.5px; }

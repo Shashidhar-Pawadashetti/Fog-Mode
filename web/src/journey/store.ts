@@ -1,11 +1,13 @@
 import { create } from 'zustand'
-import type { RiderProfile, RiskState, TripState } from '../api/contract'
+import { demoRoute, type RiderProfile, type RiskState, type TripRoute, type TripState } from '../api/contract'
 import { isMock, mockService, trips, tripId } from '../api/service'
 import { useRail } from '../rail'
 import type { Plan, Timing } from './plan'
 
 interface JourneyState {
   trip?: TripState
+  routeDraft?: TripRoute
+  chooseStation: (field: keyof TripRoute, code: string) => void
   demo?: TripState
   error?: string
   loading: boolean
@@ -29,9 +31,18 @@ let request = 0
 export const useJourney = create<JourneyState>((set, get) => ({
   loading: true, refreshing: false, rider: 'normal', reverse: false, active: null, view: 'journey', editing: false,
   collapsed: typeof window !== 'undefined' && window.innerWidth <= 760,
+  chooseStation(field, code) {
+    const route = get().routeDraft ?? get().trip?.route ?? demoRoute
+    set({ routeDraft: { ...route, [field]: code }, view: 'journey', collapsed: false })
+    useRail.getState().select(null)
+  },
   async load(scenario) {
     const id = ++request
     set({ loading: true, error: undefined })
+    if (!tripId) {
+      set({ loading: false })
+      return
+    }
     try {
       const api = isMock && scenario ? mockService(scenario) : trips
       const trip = await api.getState(tripId)
@@ -45,7 +56,7 @@ export const useJourney = create<JourneyState>((set, get) => ({
     if (isMock || !previous || get().loading || get().refreshing) return
     set({ refreshing: true })
     try {
-      const trip = await trips.getState(previous.tripId === 't1' && tripId === 'mock' ? 'mock' : previous.tripId)
+      const trip = await trips.getState(previous.tripId)
       // Ignore a response for a trip that was replaced or mutated mid-request.
       if (get().trip === previous) set({ trip, refreshError: undefined })
     } catch {

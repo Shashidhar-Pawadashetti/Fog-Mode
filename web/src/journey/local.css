@@ -6,5 +6,19 @@
 .local-actions button,.local-api input,.local-api select { color:inherit; background:var(--bg); padding:8px; border:1px solid color-mix(in srgb,currentColor 20%,transparent); border-radius:8px }
 .local-actions button:hover { border-color:var(--accent) }
 .local-api input,.local-api select { width:105px }
+.local-api .recipient { display:block; margin-top:12px }
+.local-api .recipient input { display:block; width:100%; margin-top:5px }
 .local-api option { background:var(--bg) }
 .local-api:disabled { opacity:.65 }
+
+.route-fields { margin: 12px 0 6px; display: grid; gap: 7px; }
+.route-search { display: grid; grid-template-columns: 70px minmax(0, 1fr); align-items: center; }
+.local-api .route-search input { width: 100%; text-overflow: ellipsis; }
+.route-search input:focus { outline: 1px solid var(--accent); }
+.route-search .matches { left: 0; top: calc(100% + 4px); max-height: min(230px, 32dvh); }
+.route-search .matches button { padding: 8px; }
+.route-summary { margin-top: 12px; font-weight: 750; color: var(--accent); }
+.demo-route { display: block; color: var(--accent); font-weight: 700; padding: 4px 0; }
+@media (max-width: 760px) {
+  .local-api .route-search input { font-size: 16px; }
+}

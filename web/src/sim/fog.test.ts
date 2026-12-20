@@ -10,6 +10,13 @@ const geometry = JSON.parse(readFileSync('public/data/corridor.geojson','utf8'))
 const track = new Track(geometry, network)
 const trip = await mockService('CLEAR').getState('t1')
 
+it('flags stale telemetry at five minutes of silence', () => {
+  expect(freshness(30, false)).toBe('Fresh telemetry')
+  expect(freshness(299, true)).toBe('Reports frozen')
+  expect(freshness(300, true)).toBe('Stale telemetry')
+  expect(freshness(300, false)).toBe('Stale telemetry')
+})
+
 it.each([false,true])('expands along the OSM track, bounded to the active leg, reverse=%s', reverse => {
   const sim = new Simulation(network,trip)
   sim.reset(reverse)

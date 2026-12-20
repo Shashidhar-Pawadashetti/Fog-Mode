@@ -124,4 +124,7 @@ for (const s of stops) {
   s.geometryKm = s.km
   s.km = round(s.km <= hubKm ? s.km * 142 / hubKm : 142 + (s.km - hubKm) * 469 / (terminalKm - hubKm))
 }
-save('stations.json', { asOf: data.osm3s.timestamp_osm_base, totalKm: 611, geometryTotalKm: round(total), stations })
+writeFileSync('scripts/karnataka.json', JSON.stringify({
+  asOf: data.osm3s.timestamp_osm_base, totalKm: 611, geometryTotalKm: round(total), stations,
+}) + '\n')
+console.log('Run python scripts/stations.py to rebuild the nationwide directory.')

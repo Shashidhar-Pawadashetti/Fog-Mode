@@ -14,14 +14,26 @@ it('rejects unsupported windows', () => {
   for (const [arrival,gap] of [[0,20],[1441,20],[10,0],[10,361],[2.5,5]])
     expect(() => requestFor('normal',100,arrival,gap)).toThrow()
 })
-it('accepts the documented simulated alias only for mock',async () => {
+it('includes only a valid optional recipient on trip creation', () => {
+  expect(requestFor('normal',100,10,20,'   ')).not.toHaveProperty('email')
+  expect(requestFor('normal',100,10,20,' rider+1@example.com ')).toHaveProperty('email','rider+1@example.com')
+  expect(() => requestFor('normal',100,10,20,'invalid')).toThrow('email')
+})
+it('rejects every mismatched trip ID including the old simulated alias',async () => {
   const trip = await mockService('AMBER').getState('t1')
   vi.stubGlobal('fetch',async () => Response.json(trip))
   const api = httpService('/trip-state/{tripId}')
-  expect(await api.getState('mock')).toEqual(trip)
+  await expect(api.getState('mock')).rejects.toThrow('mismatch')
+  expect(await api.getState('t1')).toEqual(trip)
   await expect(api.getState('t2')).rejects.toThrow('mismatch')
 })
 it('rejects invalid creation responses',async () => {
   vi.stubGlobal('fetch',async () => Response.json({tripId:'x'}))
   await expect(createTrip('normal',10,20)).rejects.toThrow()
+})
+
+it('sends all three selected station codes and rejects duplicate stops', () => {
+  const route = { originId: 'NDLS', interchangeId: 'HWH', destinationId: 'MAS' }
+  expect(requestFor('normal',100,10,20,'',route)).toMatchObject(route)
+  expect(() => requestFor('normal',100,10,20,'',{ ...route, originId: 'HWH' })).toThrow('different')
 })

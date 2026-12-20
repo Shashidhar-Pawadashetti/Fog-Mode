@@ -1,4 +1,7 @@
 """Demo seeds. Distances from Indian Railways Southern Zone timetable 2018, route via UBL; BGM origin."""
+# Simulated L1 calling points after BGM (LD, DWR, UBL), from web/public/data/stations.json.
+INBOUND_STOPS_KM = (51.205, 121.585, 142)
+
 STATIONS = [
     {"stationId": "BGM", "name": "Belagavi", "distanceKm": 0, "walkMean": 5, "walkSpread": 2, "platformChangeProb": .1},
     {"stationId": "UBL", "name": "Hubballi", "distanceKm": 142, "walkMean": 6, "walkSpread": 2, "platformChangeProb": .15},

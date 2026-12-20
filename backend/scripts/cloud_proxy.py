@@ -3,6 +3,7 @@ Not a public multi-user server. Run after aws sso login; never put credentials i
 """
 import argparse
 import json
+import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -14,6 +15,10 @@ from botocore.httpsession import URLLib3Session
 HOST = re.compile(r"[a-z0-9]+[.]execute-api[.]([a-z0-9-]+)[.]amazonaws[.]com")
 READ = re.compile(r"/trip-state/[a-zA-Z0-9_-]{1,100}")
 WRITE = {"/create-trip", "/sim/delay", "/sim/freeze", "/sim/reset"}
+
+
+def demo_profile():
+    return os.environ.get("AWS_PROFILE") or "fog-demo"
 
 
 def parse_target(url):
@@ -39,7 +44,24 @@ def signed_request(session, url, region, method, payload):
     return req.prepare()
 
 
-def make_handler(base, region, session):
+def api_request(session, base, region, method, path, payload=None):
+    if not allowed(method, path):
+        raise ValueError("Route not allowed")
+    request = signed_request(session, base + path, region, method, payload)
+    # Botocore transport does not follow redirects.
+    client = URLLib3Session(timeout=10)
+    try:
+        resp = client.send(request)
+        return resp.status_code, resp.content, resp.headers.get("content-type", "application/json")
+    finally:
+        client.close()
+
+
+def allowed_origin(origin, web_port):
+    return origin in {None, f"http://127.0.0.1:{web_port}", f"http://localhost:{web_port}"}
+
+
+def make_handler(base, region, session, web_port=5174):
     class Handler(BaseHTTPRequestHandler):
         def respond(self, status, data, content_type="application/json"):
             self.send_response(status)
@@ -56,7 +78,7 @@ def make_handler(base, region, session):
             # Vite runs on loopback; reject requests from external web origins.
             if self.headers.get("Host") not in {"127.0.0.1:3002", "localhost:3002"}:
                 return self.fail(403, "Invalid host")
-            if self.headers.get("Origin") not in {None, "http://127.0.0.1:5174", "http://localhost:5174"}:
+            if not allowed_origin(self.headers.get("Origin"), web_port):
                 return self.fail(403, "Invalid origin")
             if self.headers.get("Sec-Fetch-Site") == "cross-site":
                 return self.fail(403, "Cross-site request rejected")
@@ -71,14 +93,7 @@ def make_handler(base, region, session):
                     payload = self.rfile.read(size)
                     if not isinstance(json.loads(payload), dict):
                         return self.fail(400, "Expected a JSON object")
-                request = signed_request(session, base + self.path, region, self.command, payload)
-                # Botocore transport does not follow redirects.
-                client = URLLib3Session(timeout=10)
-                try:
-                    resp = client.send(request)
-                    self.respond(resp.status_code, resp.content, resp.headers.get("content-type", "application/json"))
-                finally:
-                    client.close()
+                self.respond(*api_request(session, base, region, self.command, self.path, payload))
             except (ValueError, TypeError):
                 self.fail(400, "Invalid request")
             except Exception:
@@ -94,15 +109,18 @@ def make_handler(base, region, session):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api-url", required=True)
-    parser.add_argument("--profile", default="project-admin")
+    parser.add_argument("--profile", default=demo_profile())
+    parser.add_argument("--web-port", type=int, default=5174, help="Loopback port of the Vite cloud demo")
     args = parser.parse_args()
+    if not 1 <= args.web_port <= 65535:
+        parser.error("--web-port must be in the range 1..65535")
     base, region = parse_target(args.api_url)
     session = boto3.Session(profile_name=args.profile, region_name=region)
     # Validate credential availability on startup; refreshed per signed request.
     if session.get_credentials() is None:
         raise SystemExit("No AWS credentials available")
     print("Signed cloud demo proxy listening on http://127.0.0.1:3002", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", 3002), make_handler(base, region, session)).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", 3002), make_handler(base, region, session, args.web_port)).serve_forever()
 
 
 if __name__ == "__main__":

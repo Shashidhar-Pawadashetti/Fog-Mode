@@ -4,17 +4,44 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import time
 import uuid
 from decimal import Decimal
+from functools import lru_cache
 from boto3.dynamodb.conditions import Key
 import boto3
 from botocore.exceptions import ClientError
 from risk import assess, transition, walking_p80, PROFILES, ORDER
-from seed_data import STATIONS, SERVICES
+from seed_data import INBOUND_STOPS_KM, STATIONS, SERVICES
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(logging.INFO)
+STALE_AFTER_SECONDS = 300
+DEMO_ROUTE = {"originId": "BGM", "interchangeId": "UBL", "destinationId": "SBC"}
+
+
+@lru_cache(maxsize=1)
+def directory():
+    return json.loads(Path(__file__).with_name("stations.json").read_bytes())
+
+
+def route_for(data):
+    # Older snapshots only stored interchangeId.
+    return {key: data.get(key, default) for key, default in DEMO_ROUTE.items()}
+
+
+def simulated_interchange(route):
+    # Only the demo has surveyed track geometry. Use the great-circle
+    # distance for simulated progress elsewhere and one inbound call.
+    _, lon1, lat1 = directory()[route["originId"]]
+    name, lon2, lat2 = directory()[route["interchangeId"]]
+    a = (math.sin(math.radians(lat2 - lat1) / 2) ** 2
+         + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2))
+         * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
+    distance = 12742 * math.asin(math.sqrt(a))
+    return {"name": name, "distanceKm": round(distance, 3), "walkMean": 6,
+            "walkSpread": 2, "platformChangeProb": .15}
 
 
 def now():
@@ -69,7 +96,7 @@ def route_api(fn):
         except ClientError as exc:
             if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
                 return response(409, {"error": "Concurrent update; retry"})
-            LOG.exception("AWS operation failed")
+            LOG.error("AWS operation failed: %s", exc.response["Error"]["Code"])
             return response(503, {"error": "Backend temporarily unavailable"})
     return wrapped
 
@@ -82,6 +109,9 @@ def trip_by_id(trip_id):
 
 
 def station_for(trip):
+    route = route_for(trip)
+    if route != DEMO_ROUTE:
+        return simulated_interchange(route)
     station = load("STATIONS_TABLE", {"stationId": trip["interchangeId"]})
     if not station:
         raise LookupError()
@@ -94,11 +124,48 @@ def cache_for(trip):
 
 def replace_trip(trip):
     """Optimistic concurrency for poller and simulator writes."""
+    if trip["completed"]:
+        trip.pop("nextPollEpoch", None)  # Remove from the sparse due-time index.
     previous = int(trip.get("version", 0))
     trip["version"] = previous + 1
     table("TRIPS_TABLE").put_item(Item=to_db(trip), ConditionExpression="#v = :v",
                                   ExpressionAttributeNames={"#v": "version"},
                                   ExpressionAttributeValues={":v": previous})
+
+
+def subscribe_email(email, trip_id, t):
+    """Keep recipient addresses in SNS only. One endpoint can monitor several trips."""
+    if not isinstance(email, str) or len(email) > 254 or not email.isascii():
+        raise ValueError("Invalid alert email")
+    local, _, domain = email.partition("@")
+    if (not re.fullmatch(r"[a-zA-Z0-9_%+'!#$&*/=?^\x60{|}~.-]{1,64}", local)
+            or local.startswith(".") or local.endswith(".") or ".." in local
+            or not re.fullmatch(r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}", domain)):
+        raise ValueError("Invalid alert email")
+    endpoint = f"{local}@{domain.lower()}"
+    sns = boto3.client("sns")
+    topic = os.environ["ALERT_TOPIC_ARN"]
+    # SNS deduplicates by topic and endpoint. Preserve other active trips when
+    # a confirmed recipient starts another journey on this topic.
+    for page in sns.get_paginator("list_subscriptions_by_topic").paginate(TopicArn=topic):
+        for sub in page["Subscriptions"]:
+            if sub["Protocol"] != "email" or sub["Endpoint"] != endpoint:
+                continue
+            arn = sub["SubscriptionArn"]
+            if not arn.startswith("arn:"):
+                raise ValueError("Confirm the pending SNS subscription before adding another trip")
+            attrs = sns.get_subscription_attributes(SubscriptionArn=arn)["Attributes"]
+            ids = json.loads(attrs.get("FilterPolicy", "{}")).get("tripId", [])
+            active = []
+            for previous_id in ids:
+                previous = load("TRIPS_TABLE", {"tripId": previous_id})
+                if previous and int(previous["expiresAt"]) > t:
+                    active.append(previous_id)
+            sns.set_subscription_attributes(SubscriptionArn=arn, AttributeName="FilterPolicy",
+                                            AttributeValue=encode({"tripId": active + [trip_id]}))
+            return
+    sns.subscribe(TopicArn=topic, Protocol="email", Endpoint=endpoint,
+                  Attributes={"FilterPolicy": encode({"tripId": [trip_id]})})
 
 
 def create(data):
@@ -112,23 +179,27 @@ def create(data):
     t = now()
     if not t - 60 <= arrival <= t + 24 * 3600 or not arrival < departure <= arrival + 6 * 3600:
         raise ValueError("Provide a future arrival within 24h and subsequent departure within 6h")
-    station_id = data.get("interchangeId", "UBL")
-    if station_id != "UBL":
-        raise ValueError("Demo corridor interchange is UBL (Hubballi)")
-    station = load("STATIONS_TABLE", {"stationId": station_id})
-    if not station:
+    route = route_for(data)
+    for key, code in route.items():
+        if not isinstance(code, str) or code not in directory():
+            raise ValueError(f"Unknown station code for {key}")
+    if len(set(route.values())) != 3:
+        raise ValueError("Choose three different stations")
+    if route == DEMO_ROUTE and not load("STATIONS_TABLE", {"stationId": route["interchangeId"]}):
         raise ValueError("Station seed data missing")
     trip = {"tripId": uuid.uuid4().hex, "version": 0, "mode": "simulated", "state": "CLEAR",
-            "riderProfile": profile, "interchangeId": station_id, "routeId": "UBL-SBC",
+            "riderProfile": profile, **route, "routeId": route["interchangeId"] + "-" + route["destinationId"],
             "leg1": {"train": str(leg1["train"])[:20], "scheduledArrivalEpoch": arrival},
             "leg2": {"train": str(leg2["train"])[:20], "scheduledDepartureEpoch": departure,
                      "platform": str(leg2.get("platform", "3"))[:10]},
             "createdAt": t, "expiresAt": departure + 7200, "nextPollEpoch": t,
             "simDelayMin": 0, "onwardDelayMin": 0, "frozen": False, "pMiss": 0,
-            "lastEvaluatedReport": -1, "lastAlertEpoch": 0, "streak": 0, "pendingState": None,
+            "lastAlertState": "CLEAR", "lastAlertEpoch": 0, "streak": 0, "pendingState": None,
             "nextServices": [], "completed": False}
-    save("TRIPS_TABLE", trip)
+    if "email" in data:
+        subscribe_email(data["email"], trip["tripId"], t)
     refresh_feed(trip, t)
+    save("TRIPS_TABLE", trip)
     return trip
 
 
@@ -155,6 +226,8 @@ def view(trip, t=None):
     last_report = int(feed.get("lastReportEpoch", trip["createdAt"]))
     return {"tripId": trip["tripId"], "state": trip["state"], "pMiss": float(trip["pMiss"]),
             "dataAgeMin": round(max(0, t - last_report) / 60, 2), "mode": trip["mode"],
+            "dataStale": t - last_report >= STALE_AFTER_SECONDS,
+            "route": route_for(trip),
             "interchange": {"station": station["name"], "distanceKm": float(station["distanceKm"])},
             "leg1": {"train": trip["leg1"]["train"], "delayMin": int(feed.get("reportedDelayMin", 0)),
                      "etaEpoch": int(feed.get("etaEpoch", trip["leg1"]["scheduledArrivalEpoch"])),
@@ -166,6 +239,8 @@ def view(trip, t=None):
 
 
 def alternatives(trip, arrival, station):
+    if route_for(trip) != DEMO_ROUTE:
+        return []
     walk = walking_p80(float(station["walkMean"]), float(station["walkSpread"]), trip["riderProfile"])
     cutoff = arrival + math.ceil(walk * 60)
     planned_departure = int(trip["leg2"]["scheduledDepartureEpoch"])
@@ -173,6 +248,25 @@ def alternatives(trip, arrival, station):
     return [{"train": s["train"], "depEpoch": planned_departure + int(s["offsetMin"]) * 60,
              "platform": s["platform"]} for s in items
             if int(s["offsetMin"]) > 0 and planned_departure + int(s["offsetMin"]) * 60 >= cutoff][:2]
+
+
+def release_alert(trip, alert, last_epoch, last_state, t):
+    """Requeue a failed send without undoing a newer reservation or a reset."""
+    for attempt in range(3):
+        if trip.get("lastAlertId") != alert["eventId"]:
+            return
+        trip.update(lastAlertEpoch=last_epoch, lastAlertState=last_state)
+        trip.pop("lastAlertId")
+        if trip["state"] == alert["state"]:
+            trip.setdefault("pendingAlert", alert)
+            trip.update(completed=False, nextPollEpoch=t)
+        try:
+            replace_trip(trip)
+            return
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException" or attempt == 2:
+                raise
+            trip = trip_by_id(trip["tripId"])
 
 
 def evaluate(trip_id, t=None):
@@ -185,18 +279,24 @@ def evaluate(trip_id, t=None):
         raise ValueError("No feed report")
     age = max(0, (t - int(feed["lastReportEpoch"])) / 60)
     arrival = int(feed["etaEpoch"])
-    # A frozen feed may never supply fresh readings. Evaluate uncertainty each minute,
-    # but do not count duplicate evaluations in the same minute toward the streak.
-    reading = str(t // 60) + ":" + feed["reportId"]
+    inbound = INBOUND_STOPS_KM if route_for(trip) == DEMO_ROUTE else (station["distanceKm"],)
+    stops = sum(km > float(feed["positionKm"]) for km in inbound)
     p = assess((int(trip["leg2"]["scheduledDepartureEpoch"]) - int(trip["leg1"]["scheduledArrivalEpoch"])) / 60,
-               int(feed["reportedDelayMin"]), age, 1, float(station["walkMean"]),
+               int(feed["reportedDelayMin"]), age, stops, float(station["walkMean"]),
                float(station["walkSpread"]), float(station["platformChangeProb"]),
                trip["riderProfile"], int(trip["onwardDelayMin"]))
     departure = int(trip["leg2"]["scheduledDepartureEpoch"]) + int(trip["onwardDelayMin"]) * 60
     state, pending, streak = trip["state"], trip.get("pendingState"), int(trip["streak"])
-    if reading != trip.get("lastEvaluatedReport"):
-        state, pending, streak = transition(state, p, (arrival - t) / 60, trip["riderProfile"],
-                                            pending, streak, certain=(age <= 1 and arrival >= departure))
+    # Anchor the bucket to the first Amber observation. Even a poll just across
+    # a wall-clock minute boundary must wait 60s to confirm it. Red never waits.
+    if t - int(trip.get("amberSinceEpoch", t)) < 60:
+        streak = 0
+    state, pending, streak = transition(state, p, (arrival - t) / 60, trip["riderProfile"],
+                                        pending, streak, certain=(age <= 1 and arrival >= departure))
+    if pending == "AMBER":
+        trip.setdefault("amberSinceEpoch", t)
+    else:
+        trip.pop("amberSinceEpoch", None)
     services = alternatives(trip, max(arrival, t), station)
     old_services = trip.get("nextServices", [])
     escalation = ORDER[state] > ORDER[trip["state"]]
@@ -209,25 +309,32 @@ def evaluate(trip_id, t=None):
     if alert and alert["state"] != state:
         trip.pop("pendingAlert", None)
         alert = None
-    publish = bool(alert and t - int(trip["lastAlertEpoch"]) >= int(os.getenv("ALERT_COOLDOWN_SECONDS", "300")))
-    # Reserve the alert using the same conditional write. Standard SNS is at-least-once;
-    # an interrupted publish can lose an alert; see README before production use.
+    last_state = trip.get("lastAlertState", "CLEAR")
+    last_epoch = int(trip["lastAlertEpoch"])
+    cooldown = int(os.getenv("ALERT_COOLDOWN_SECONDS", "300"))
+    publish = bool(alert and (ORDER[alert["state"]] > ORDER[last_state] or t - last_epoch >= cooldown))
     if publish:
-        trip["lastAlertEpoch"] = t
+        trip.update(lastAlertEpoch=t, lastAlertState=state, lastAlertId=alert["eventId"])
         trip.pop("pendingAlert", None)
-    trip.update(state=state, pMiss=p, pendingState=pending, streak=streak,
-                lastEvaluatedReport=reading, nextServices=services)
+    trip.update(state=state, pMiss=p, pendingState=pending, streak=streak, nextServices=services)
     actual_arrival = int(trip["leg1"]["scheduledArrivalEpoch"]) + int(trip["simDelayMin"]) * 60
     trip["completed"] = t >= actual_arrival and not trip["frozen"]
     replace_trip(trip)
     if publish:
-        message = {"eventId": alert["eventId"], "message": "Connection risk changed. Confirm departures with station announcements; do not run.",
-                   **view(trip, t)}
         try:
-            boto3.client("sns").publish(TopicArn=os.environ["ALERT_TOPIC_ARN"],
-                                        Subject=f"Fog Mode demo: {state} connection risk", Message=encode(message))
-        except ClientError:
-            LOG.exception("SNS publish failed; alert was reserved to prevent duplicates")
+            result = view(trip, t)
+            text = "Connection risk changed. "
+            if result["dataStale"]:
+                text += "The last report is stale. The estimate is uncertain. "
+            message = {"eventId": alert["eventId"], **result,
+                       "message": text + "Confirm departures with station announcements. Do not run."}
+            boto3.client("sns").publish(
+                TopicArn=os.environ["ALERT_TOPIC_ARN"],
+                Subject=f"Fog Mode demo: {state} connection risk", Message=encode(message),
+                MessageAttributes={"tripId": {"DataType": "String", "StringValue": trip_id}})
+            return result
+        except Exception:
+            release_alert(trip, alert, last_epoch, last_state, t)
             raise
     return view(trip, t)
 
@@ -255,6 +362,11 @@ def trip_state(event):
     return view(trip_by_id(trip_id))
 
 
+def next_poll_epoch(trip, t):
+    arrival = int(trip["leg1"]["scheduledArrivalEpoch"]) + int(trip["simDelayMin"]) * 60
+    return t + (60 if arrival - t <= 25 * 60 else 300)
+
+
 @route_api
 def simulator(event):
     data = body(event)
@@ -262,6 +374,7 @@ def simulator(event):
     trip = trip_by_id(data["tripId"])
     if trip["completed"] and action != "reset":
         raise ValueError("Trip has ended; reset or create a new trip")
+    t = now()
     if action == "delay":
         add = int(data["addMinutes"])
         if not -120 <= add <= 120:
@@ -272,13 +385,18 @@ def simulator(event):
             raise ValueError("freeze must be boolean")
         trip["frozen"] = data["freeze"]
     elif action == "reset":
-        trip.update(simDelayMin=0, frozen=False, completed=False, state="CLEAR", pMiss=0,
-                    pendingState=None, streak=0, lastAlertEpoch=0, lastEvaluatedReport=-1, nextServices=[])
+        elapsed = t - int(trip["createdAt"])
+        trip["leg1"]["scheduledArrivalEpoch"] += elapsed
+        trip["leg2"]["scheduledDepartureEpoch"] += elapsed
+        trip.update(createdAt=t, expiresAt=int(trip["leg2"]["scheduledDepartureEpoch"]) + 7200,
+                    simDelayMin=0, onwardDelayMin=0, frozen=False, completed=False, state="CLEAR", pMiss=0,
+                    pendingState=None, streak=0, lastAlertEpoch=0, lastAlertState="CLEAR", nextServices=[])
+        trip.pop("amberSinceEpoch", None)
+        trip.pop("lastAlertId", None)
         trip.pop("pendingAlert", None)
     else:
         raise ValueError("Unknown action")
-    t = now()
-    trip["nextPollEpoch"] = t
+    trip["nextPollEpoch"] = next_poll_epoch(trip, t)
     replace_trip(trip)
     refresh_feed(trip, t)
     return invoke_evaluate(trip["tripId"])
@@ -286,23 +404,52 @@ def simulator(event):
 
 def poller(event, context):
     t = now()
-    params = {}
+    # A conditional lease also works on accounts without Lambda reservations.
+    # It outlives the 30s function timeout and expires before the next tick.
+    cache = table("FEED_TABLE")
+    key = {"trainKey": "__poller__"}
+    owner = uuid.uuid4().hex
+    try:
+        cache.put_item(Item={**key, "leaseId": owner, "expiresAt": t + 45},
+                       ConditionExpression="attribute_not_exists(trainKey) OR expiresAt <= :t",
+                       ExpressionAttributeValues={":t": t})
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return {"processed": 0}
+        raise
+    try:
+        return poll_due_trips(t)
+    finally:
+        cache.delete_item(Key=key, ConditionExpression="leaseId = :owner",
+                          ExpressionAttributeValues={":owner": owner})
+
+
+def poll_due_trips(t):
+    trips = table("TRIPS_TABLE")
+    params = {"IndexName": "DueTrips",
+              "KeyConditionExpression": Key("mode").eq("simulated") & Key("nextPollEpoch").lte(t)}
     processed = 0
     while True:
-        page = table("TRIPS_TABLE").scan(**params)
-        for trip in page["Items"]:
-            if trip["completed"] or int(trip["expiresAt"]) <= t or int(trip["nextPollEpoch"]) > t:
+        page = trips.query(**params)
+        for key in page["Items"]:
+            # Index entries are eventually consistent. Read the current version
+            # before claiming due work and tolerate concurrent resets / TTL.
+            trip = trips.get_item(Key={"tripId": key["tripId"]}, ConsistentRead=True).get("Item")
+            if not trip or "nextPollEpoch" not in trip or int(trip["nextPollEpoch"]) > t:
                 continue
-            arrival = int(trip["leg1"]["scheduledArrivalEpoch"]) + int(trip["simDelayMin"]) * 60
-            trip["nextPollEpoch"] = t + (60 if arrival - t <= 25 * 60 else 300)
             try:
+                if trip["completed"] or int(trip["expiresAt"]) <= t:
+                    trip.pop("nextPollEpoch")
+                    replace_trip(trip)
+                    continue
+                trip["nextPollEpoch"] = next_poll_epoch(trip, t)
                 replace_trip(trip)
+                refresh_feed(trip, t)
+                evaluate(trip["tripId"], t)
             except ClientError as exc:
                 if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
                     continue
                 raise
-            refresh_feed(trip, t)
-            invoke_evaluate(trip["tripId"])
             processed += 1
         if "LastEvaluatedKey" not in page:
             break

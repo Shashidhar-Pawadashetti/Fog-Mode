@@ -66,9 +66,8 @@ export function Demo({ sim, map, track, refresh }: {
     refresh()
   }
 
-  function inject(red: boolean) {
-    sim.inject(0, {tripId, addMinutes:red ? 19 : 18})
-    void snapshot(red ? 'RED' : 'AMBER')
+  function inject(addMinutes: number) {
+    sim.inject(0, {tripId, addMinutes})
     refresh()
   }
 
@@ -80,7 +79,9 @@ export function Demo({ sim, map, track, refresh }: {
       if (at === 10) freeze(true)
       // The track envelope grows continuously with the simulation clock.
       if (at === 20) frameRoute()
-      if (at === 30 || at === 45) inject(at === 45)
+      // Scripted examples only. Manual changes to train timing never classify risk.
+      if (at === 30) { inject(18); void snapshot('AMBER') }
+      if (at === 45) { inject(19); void snapshot('RED') }
       if (at === 55) setLater(true)
       if (at === 65) { freeze(false); setRunning(false) }
     }, at*1000))
@@ -108,7 +109,7 @@ export function Demo({ sim, map, track, refresh }: {
 
   const timing = simulationTiming(sim)
   return <section className="panel demo" aria-label="Demo mode" data-running={running} data-stage={sequence[stage]}>
-    <div className="demo-title"><span>Demo mode</span><small>{running ? sequence[stage]+'s · ' : ''}{stages[stage]}</small>
+    <div className="demo-title"><span>Offline example</span><small>{running ? sequence[stage]+'s · ' : ''}{stages[stage]}</small>
       <button aria-label="Exit demo" onClick={exit}><X size={16}/></button></div>
     <Risk trip={trip} compact/>
     <div className="demo-report" data-frozen={train.frozen}>
@@ -122,11 +123,20 @@ export function Demo({ sim, map, track, refresh }: {
     </div>}
     <div className="demo-actions">
       <button onClick={() => reset(true)}>Normal operation</button>
-      <button onClick={() => { stop(); const red = trip.state !== 'CLEAR'; inject(red); setStage(red ? 4 : 3); setLater(red) }}>Inject delay</button>
+      <button onClick={() => { stop(); inject(18); setStage(3) }}>Inject delay</button>
       <button onClick={() => { stop(); freeze(!train.frozen); setStage(train.frozen ? 1 : 6) }}>
         {train.frozen ? <Radio size={14}/> : <WifiOff size={14}/>}{train.frozen ? 'Resume telemetry' : 'Freeze telemetry'}</button>
       <button onClick={() => reset(false)}><RotateCcw size={13}/>Reset scenario</button>
     </div>
+    {!running && <label className="scenario">Risk example
+      <select value={trip.state} onChange={e => {
+        const state = e.target.value as RiskState
+        void snapshot(state)
+        setLater(state === 'RED')
+      }}>
+        <option value="CLEAR">Clear</option><option value="AMBER">Amber</option><option value="RED">Red</option>
+      </select>
+    </label>}
     <button className="demo-play" onClick={running ? stop : play}><Play size={14}/>{running ? 'Stop automated demo' : 'Run automated demo · 65s'}</button>
   </section>
 }
