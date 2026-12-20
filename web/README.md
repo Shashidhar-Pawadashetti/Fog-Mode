@@ -26,7 +26,7 @@ Run the browser checks sequentially. Each launches a local preview of the build 
 Copy `.env.example` to `.env.local` for overrides and restart Vite. All VITE variables are public. Never include secrets.
 
 - `VITE_DATA_SOURCE=mock` uses `mocks/{clear,amber,red}.json`. Pick a starting fixture with `VITE_MOCK_STATE=CLEAR`, `AMBER` or `RED`. These are static samples with illustrative epochs. The monitor displays the source, risk and age supplied in the snapshot.
-- `VITE_DATA_SOURCE=http` reads trip state with GET from `VITE_TRIP_STATE_URL`. Supply a full URL or origin-relative path containing `{tripId}`. The document gives no agreed trip-state path or create-trip payload. Confirm both before integration. `VITE_TRIP_ID` defaults to `t1`.
+- For HTTP mode see the rehearsal and API settings below.
 - `VITE_API_BASE_URL` supplies the prefix for POST `/sim/delay`, `/sim/freeze` and `/sim/reset`. No simulator POST runs on page load. Mock actions step between fixtures and do not simulate clocks or run the risk engine.
 - The Lambda response determines `state` and `pMiss`, including hysteresis, freshness effects and rider adjustments. The frontend validates the JSON shape. Failed requests leave the map usable with an unavailable status.
 
@@ -72,7 +72,7 @@ These are illustrative journey-planning allowances. The current transfer window 
 
 **Risk example** reloads the original Clear, Amber or Red JSON fixture and restarts playback with its initial delay. The probability, classification and snapshot age come directly from that fixture. Profile choices and playback controls change the time available for the connection independently. The backend owns risk evaluation. The two later departures are offsets from L2 in the fixture. Their display names are illustrative, and the arrival estimates use the simulated L2 duration to the chosen destination.
 
-HTTP mode is read-only for the configured trip. The shared response has no trip creation request, route endpoint fields, alternative service names or arrival times. The HTTP view shows the fields it receives and offers a refresh button. Planning and simulation remain local to mock mode.
+The planner and API controls support the backend trip contract described below.
 
 ## Fog Mode demo
 
@@ -92,4 +92,32 @@ Select Hubballi's colored ring for the current P(miss). The alert uses only the 
 
 ## Next phase
 
-Confirm backend endpoints, test real API failures and rehearse integration with the team.
+Confirm deployed API authentication and SNS delivery before a cloud rehearsal.
+
+## HTTP monitoring and backup demos
+
+Use Node 22 with npm ci in web. Run npm run dev for the fixture demo, select Demo and start the 65-second sequence. Add ?tracksOnly to either URL to suppress external basemap requests. Local tracks, route geometry and station dots remain available when the tile provider is unreachable. The app and API still need to be served.
+
+### Local backend rehearsal on Windows
+
+From web, run the following in PowerShell. The first two commands are for a fresh environment.
+
+```powershell
+py -3.11 -m venv .cache/phase6/venv
+.\.cache\phase6\venv\Scripts\python.exe -m pip install -r ../backend/requirements-dev.txt
+.\.cache\phase6\venv\Scripts\python.exe scripts/local_api.py
+```
+
+In another terminal in web, run `npm run dev -- --mode integration` and open http://127.0.0.1:5174/. This mode proxies /api to the loopback server on port 3001. It uses the backend handlers and Moto test fixture. No cloud deployment, scheduler or real SNS delivery is involved. Restarting clears local trips.
+
+- Select Plan another journey to choose stations, rider and departure in IST. Arrival at Hubballi must fall within 24 hours. The frontend computes scheduled arrival from the selected origin and the local timetable. The API accepts the two train IDs, interchange, rider, scheduled arrival and connecting departure. Station selections remain local.
+- For a repeatable comparison choose Create local trip on the opening example. Click +12 min, New reading and +15 min. The static rule fires above 10 minutes for a normal rider. The backend waits for a second eligible reading before Amber and can escalate immediately to Red. New reading calls delay with zero minutes. Refresh only retrieves state.
+- Polling waits four seconds after each read. Static and Fog Mode times are first observations in this browser session. The chart retains 120 samples. Reset clears history. Amber/Red entry lines are 25/60% for Normal, 22/55% for Luggage and 20/50% for Step-free. The backend owns state transitions.
+- The backend seed uses 71 km at UBL and 475 km at SBC. The display projects those legs proportionally onto the local corridor. L2 stays at UBL until the API reports movement. L1 uncertainty illustrates possible travel at up to 105 km/h, bounded at UBL. It is not a probability interval.
+- For a separate HTTP service use VITE_DATA_SOURCE=http, VITE_API_BASE_URL pointing at a compatible gateway or same-origin proxy, and optionally VITE_TRIP_STATE_URL with {tripId}. Leave VITE_TRIP_ID empty for the planner. For existing trips set VITE_RIDER_PROFILE to normal, luggage or step-free because the API omits the profile. The default is normal. IAM deployments require a signing proxy or agreed browser authentication. Never place AWS secrets in Vite variables.
+
+### Checks and recordings
+
+Run npm test and npm run build. With Chrome installed, run node scripts/browser.mjs --preview, node scripts/journey.mjs --preview and node scripts/fog.mjs --preview individually. With both local API servers running, run node scripts/integration.mjs, node scripts/http-browser.mjs and node scripts/http-planner.mjs. The latter starts a temporary Vite server on port 5176 and injects a fresh position to verify live rendering.
+
+The local recordings folder contains Fog-Mode-Backup.mp4 (scripted fixture walkthrough) and Fog-Mode-API.mp4 (local handler comparison). To record again, install Playwright FFmpeg with npx playwright-core install ffmpeg. Use node scripts/fog.mjs --preview --record and node scripts/record-api.mjs. Convert .cache/backup.webm and .cache/api.webm with FFmpeg using H.264 and yuv420p. Recordings have no narration.

@@ -1,0 +1,39 @@
+import { it,expect } from 'vitest'
+import { record,thresholds,type Trace } from './watch'
+import { tripSchema } from './contract'
+import clear from '../../mocks/clear.json'
+import { positions,spread } from '../sim/projection'
+import { Track } from '../sim/track'
+const t=tripSchema.parse(clear)
+it('tracks first observations independently with strict greater-than rule',()=>{
+  const first=record({samples:[]},{...t,leg1:{...t.leg1,delayMin:10}},'normal',1)
+  expect(first.baseline).toBeUndefined()
+  const second=record(first,{...t,state:'AMBER',leg1:{...t.leg1,delayMin:11}},'normal',2)
+  expect(second.notice?.state).toBe('AMBER')
+  expect(second.baseline).toBe(2)
+  const same=record({...second,notice:undefined},{...t,state:'AMBER'},'normal',3)
+  expect(same.notice).toBeUndefined()
+  const red=record(same,{...t,state:'RED'},'normal',4)
+  expect(red.notice?.state).toBe('RED')
+  expect(red.fog).toBe(2)
+  expect(record(red,t,'normal').notice).toBeUndefined()
+})
+it('bounds history and respects profile thresholds',()=>{
+  let s:Trace={samples:[]}
+  for(let i=1;i<=150;i++)s=record(s,{...t,leg1:{...t.leg1,delayMin:20}},'step-free',i)
+  expect(s.samples).toHaveLength(120)
+  expect(s.baseline).toBeUndefined()
+  expect(thresholds).toEqual({normal:[25,60],luggage:[22,55],'step-free':[20,50]})
+})
+it('maps legacy seed distances and preserves OSM coordinates',()=>{
+  const legacy={...t,interchange:{...t.interchange,distanceKm:71},leg1:{...t.leg1,positionKm:35.5},leg2:{...t.leg2,positionKm:71}}
+  expect(positions(legacy,142.107,611.694)).toEqual([71.0535,142.107])
+  expect(positions({...legacy,interchange:{...t.interchange,distanceKm:142.107}},142.107,611.694)[0]).toBe(35.5)
+})
+it('grows uncertainty on the track, clears fresh readings and caps at the hub',()=>{
+  const track=new Track({type:'LineString',coordinates:[[0,0],[1,0],[2,0]]})
+  const sample={...t,leg1:{...t.leg1,positionIsLive:false,positionKm:0}}
+  expect(spread({...sample,dataAgeMin:0},100,track).features).toHaveLength(0)
+  const path=spread({...sample,dataAgeMin:120},100,track)
+  expect(path.features.at(-1)?.geometry.coordinates.at(-1)).toEqual(track.at(100))
+})

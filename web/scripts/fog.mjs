@@ -7,8 +7,9 @@ const preview = process.argv.includes('--preview')
   : null
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-unsafe-swiftshader'] })
 const errors = []
+const recording=process.argv.includes('--record')
 try {
-  const page = await browser.newPage({ viewport:{width:1366,height:820} })
+  const page = await browser.newPage({ viewport:{width:1366,height:820},...(recording?{recordVideo:{dir:'.cache/video',size:{width:1366,height:820}}}:{}) })
   page.setDefaultTimeout(15000)
   page.on('pageerror',e=>errors.push(e.message))
   page.on('console',m=>{ if(m.type()==='error' || m.type()==='warning') console.log(m.type(),m.text().slice(0,260)) })
@@ -54,6 +55,13 @@ try {
   assert.match(await page.locator('.hub-selected').innerText(),/87%/)
   await button('Reset scenario').click()
   await button('Normal operation').click()
+  if(recording){
+    const video=page.video()
+    await page.close()
+    await video.saveAs('.cache/backup.webm')
+    assert.deepEqual(errors,[])
+    console.log('Recorded 65s demo')
+  } else {
   await page.setViewportSize({width:390,height:844})
   await page.emulateMedia({ reducedMotion:'reduce' })
   await panel.getByRole('button',{name:'Normal operation'}).click()
@@ -68,6 +76,7 @@ try {
   await panel.waitFor({state:'detached'})
   assert.deepEqual(errors,[])
   console.log('Chrome demo passed')
+  }
 } finally {
   await browser.close()
   await preview?.close()
