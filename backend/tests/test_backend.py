@@ -370,14 +370,31 @@ def test_legacy_route_defaults(resources):
 def test_red_eases_to_amber_then_clear_once_even_inside_cooldown(publish, clock, monkeypatch):
     monkeypatch.setenv("ALERT_COOLDOWN_SECONDS", "300")
     tid = new_trip()["tripId"]
-    for minutes in [27, -15, 0, -12, 0, 27]:
-        sim(tid, "delay", addMinutes=minutes)
+    # With the current corridor model, 12 minutes of delay is still above
+    # the Red exit threshold (40%). At 11 minutes the risk is in Amber.
+    # Test genuine hysteresis rather than changing thresholds for the fixture.
+    for minutes, expected in [(27, "RED"), (-15, "RED"), (-1, "AMBER"),
+                              (0, "AMBER"), (-11, "CLEAR"), (0, "CLEAR"),
+                              (27, "RED")]:
+        assert sim(tid, "delay", addMinutes=minutes)["state"] == expected
     messages = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]
     assert [m["state"] for m in messages] == ["RED", "AMBER", "CLEAR", "RED"]
     assert messages[1]["previousState"] == "RED" and "decreased" in messages[1]["message"]
     assert messages[2]["previousState"] == "AMBER" and "recovered" in messages[2]["message"]
     sim(tid, "reset")
     assert publish.call_count == 4
+
+
+def test_red_can_recover_directly_to_clear_without_spurious_alerts(publish, clock, monkeypatch):
+    monkeypatch.setenv("ALERT_COOLDOWN_SECONDS", "300")
+    tid = new_trip()["tripId"]
+    assert sim(tid, "delay", addMinutes=27)["state"] == "RED"
+    assert sim(tid, "delay", addMinutes=-27)["state"] == "CLEAR"
+    assert sim(tid, "delay", addMinutes=0)["state"] == "CLEAR"
+    messages = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]
+    assert [m["state"] for m in messages] == ["RED", "CLEAR"]
+    assert messages[1]["previousState"] == "RED"
+    assert "recovered" in messages[1]["message"]
 
 
 def test_clear_recovery_retries_same_event_and_supersedes_deferred_warning(publish, clock, monkeypatch):
