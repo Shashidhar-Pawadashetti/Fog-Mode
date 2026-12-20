@@ -12,7 +12,7 @@ try {
   await p.locator('.offline-mode').waitFor()
   await p.locator('.api-pin[data-cone="12"]').waitFor()
   assert.equal(await p.locator('.api-pin').count(),2)
-  assert.equal(await p.locator('.api-pin[data-fix=reported]').getAttribute('data-km'),'142.107')
+  assert.equal(await p.locator('.api-pin[data-fix=reported]').getAttribute('data-km'),'142.000')
   console.log('offline fallback and map pins passed')
   await p.locator('.j-head').click()
   await button('Plan another journey').click()

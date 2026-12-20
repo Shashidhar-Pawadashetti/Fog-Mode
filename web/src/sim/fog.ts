@@ -3,13 +3,15 @@ import type { Track } from './track'
 import type { Simulation, Train } from './simulation'
 
 export const sequence = [0, 10, 20, 30, 45, 55, 65] as const
+// Used by offline playback and older snapshots that lack the API's dataStale flag.
+export const staleMinutes = 5
 
 export function age(sim: Simulation, t: Train) {
   return Math.max(0, sim.epoch + sim.elapsed - t.observed.lastReportEpoch)
 }
 
 export function freshness(seconds: number, frozen: boolean) {
-  return seconds >= 30 ? 'Stale telemetry' : frozen ? 'Reports frozen' : 'Fresh telemetry'
+  return seconds >= staleMinutes * 60 ? 'Stale telemetry' : frozen ? 'Reports frozen' : 'Fresh telemetry'
 }
 
 // A visual travel envelope based on the simulated speed limit. Width is

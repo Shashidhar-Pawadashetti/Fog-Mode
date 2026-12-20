@@ -2,26 +2,19 @@ import clear from '../../mocks/clear.json'
 import amber from '../../mocks/amber.json'
 import red from '../../mocks/red.json'
 import { riskState, tripSchema, type RiskState, type TripService } from './contract'
+import { sourceFor } from './source'
 
 // Only the service names and timing shape are used for planning, never display fixture risk in HTTP mode.
 export const plannerSeed = tripSchema.parse(clear)
 const fixtures = { CLEAR: clear, AMBER: amber, RED: red }
 
-export function mockService(initial: RiskState): TripService {
-  let scenario = initial
+export function mockService(scenario: RiskState): TripService {
   return {
     async getState(tripId) {
       return tripSchema.parse({ ...fixtures[scenario], tripId })
     },
-    // Deterministic demo snapshots only. Lambda owns thresholds and hysteresis.
-    async simulate(action, request) {
-      if (action === 'reset') scenario = 'CLEAR'
-      if (action === 'delay' && 'addMinutes' in request && request.addMinutes > 0) {
-        scenario = scenario === 'CLEAR' ? 'AMBER' : 'RED'
-      }
-      if (action === 'freeze' && 'freeze' in request && request.freeze && scenario === 'CLEAR') {
-        scenario = 'AMBER'
-      }
+    async simulate() {
+      throw new Error('Fixtures are read-only. Use a backend to evaluate simulator changes.')
     },
   }
 }
@@ -41,7 +34,7 @@ export function httpService(template = '', base = ''): TripService {
       const url = template.replace('{tripId}', encodeURIComponent(tripId))
       const response = await checkedFetch(url, { signal })
       const trip = tripSchema.parse(await response.json())
-      if (trip.tripId !== tripId && !(tripId === 'mock' && trip.tripId === 't1' && trip.mode === 'simulated')) throw new Error('Trip ID mismatch')
+      if (trip.tripId !== tripId) throw new Error('Trip ID mismatch')
       return trip
     },
     async simulate(action, request) {
@@ -56,10 +49,15 @@ export function httpService(template = '', base = ''): TripService {
 }
 
 const env = import.meta.env
-export const integration = env.MODE === 'integration'
-export const isMock = !integration && env.VITE_DATA_SOURCE !== 'http'
-export const apiBase = integration ? '/api' : (env.VITE_API_BASE_URL || '').replace(/\/$/, '')
-export const tripId = integration ? 'mock' : env.VITE_TRIP_ID || (isMock ? 't1' : '')
+const source = sourceFor(env.MODE, env.VITE_DATA_SOURCE)
+export const sourceLabel = { cloud: 'AWS', integration: 'Local', mock: 'Mock', http: 'HTTP' }[source]
+export const integration = source === 'integration'
+export const isMock = source === 'mock'
+const loopback = integration || source === 'cloud'
+export const apiBase = loopback ? '/api' : env.VITE_API_BASE_URL
+export const apiControls = !isMock && !!apiBase
+export const tripId = env.VITE_TRIP_ID?.trim() || (integration ? 'mock' : isMock ? 'fixture' : '')
 export const trips = isMock
   ? mockService(riskState.catch('CLEAR').parse(env.VITE_MOCK_STATE))
-  : integration ? httpService('/api/trip-state/{tripId}', '/api') : httpService(env.VITE_TRIP_STATE_URL || apiBase + '/trip-state/{tripId}', apiBase)
+  : httpService(loopback ? '/api/trip-state/{tripId}'
+    : env.VITE_TRIP_STATE_URL || (apiBase ? apiBase.replace(/\/$/, '') + '/trip-state/{tripId}' : ''), apiBase)

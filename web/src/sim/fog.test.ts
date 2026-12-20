@@ -7,8 +7,15 @@ import { age, coneData, envelope, freshness } from './fog'
 
 const network = JSON.parse(readFileSync('public/data/stations.json','utf8'))
 const geometry = JSON.parse(readFileSync('public/data/corridor.geojson','utf8'))
-const track = new Track(geometry)
+const track = new Track(geometry, network)
 const trip = await mockService('CLEAR').getState('t1')
+
+it('flags stale telemetry at five minutes of silence', () => {
+  expect(freshness(30, false)).toBe('Fresh telemetry')
+  expect(freshness(299, true)).toBe('Reports frozen')
+  expect(freshness(300, true)).toBe('Stale telemetry')
+  expect(freshness(300, false)).toBe('Stale telemetry')
+})
 
 it.each([false,true])('expands along the OSM track, bounded to the active leg, reverse=%s', reverse => {
   const sim = new Simulation(network,trip)
@@ -24,7 +31,7 @@ it.each([false,true])('expands along the OSM track, bounded to the active leg, r
   expect(b.from).toBe(a.from)
   expect(b.width).toBeGreaterThan(a.width)
   expect((b.to-a.to)*train.run.direction).toBeGreaterThan(0)
-  expect(envelope(train,1e6).to).toBe(142.107)
+  expect(envelope(train,1e6).to).toBe(142)
   const lines = coneData(sim,track).features
   expect(lines.length).toBeGreaterThan(0)
   const vertices = lines.flatMap(l=>l.geometry.coordinates.slice(1,-1))

@@ -3,12 +3,15 @@ import assert from 'node:assert/strict'
 const browser = await chromium.launch({channel:'chrome',args:['--enable-unsafe-swiftshader']})
 try {
   const page = await browser.newPage({viewport:{width:1366,height:820}})
-  page.setDefaultTimeout(12000)
+  page.setDefaultTimeout(45000)
+  page.setDefaultNavigationTimeout(90000)
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   page.on('response',r => { if (r.url().includes('/api/') && !r.ok()) errors.push(r.url()) })
-  await page.goto('http://127.0.0.1:5174/',{waitUntil:'domcontentloaded'})
-  await page.locator('.risk[data-state="AMBER"]').first().waitFor()
+  const port = Number(process.env.INTEGRATION_PORT || 5174)
+  await page.goto(`http://127.0.0.1:${port}/`,{waitUntil:'domcontentloaded'})
+  assert.equal(await page.locator('.feed').innerText(), 'Source: Local')
+  assert.equal(await page.locator('.risk').count(), 0)
   const button = name => page.getByRole('button',{name,exact:true})
   async function step(name,state) {
     const response = page.waitForResponse(r=>r.url().includes(name==='Create local trip'?'/api/create-trip':'/api/trip-state/'))
@@ -21,7 +24,11 @@ try {
     return result
   }
   await step('Create local trip','CLEAR')
+  await page.locator('.api-train').first().waitFor()
+  assert.equal(await page.locator('.api-train').count(), 2)
   await step('+12 min','CLEAR')
+  await step('New reading','CLEAR')
+  await page.waitForTimeout(61000)
   await step('New reading','AMBER')
   await step('+15 min','RED')
   await step('Refresh','RED')

@@ -1,5 +1,7 @@
 import json
+from unittest.mock import Mock
 import boto3
+from botocore.exceptions import ClientError
 import pytest
 from moto import mock_aws
 import app
@@ -22,7 +24,18 @@ def resources(monkeypatch):
             if sk:
                 fields.append({"AttributeName": sk, "AttributeType": "N"})
                 keys.append({"AttributeName": sk, "KeyType": "RANGE"})
-            db.create_table(TableName=name, KeySchema=keys, AttributeDefinitions=fields, BillingMode="PAY_PER_REQUEST")
+            indexes = {}
+            if name == "Trips":
+                fields.extend([{"AttributeName": "mode", "AttributeType": "S"},
+                               {"AttributeName": "nextPollEpoch", "AttributeType": "N"}])
+                indexes["GlobalSecondaryIndexes"] = [{
+                    "IndexName": "DueTrips",
+                    "KeySchema": [{"AttributeName": "mode", "KeyType": "HASH"},
+                                  {"AttributeName": "nextPollEpoch", "KeyType": "RANGE"}],
+                    "Projection": {"ProjectionType": "KEYS_ONLY"},
+                }]
+            db.create_table(TableName=name, KeySchema=keys, AttributeDefinitions=fields,
+                            BillingMode="PAY_PER_REQUEST", **indexes)
         sns = boto3.client("sns")
         topic = sns.create_topic(Name="demo")["TopicArn"]
         monkeypatch.setenv("ALERT_TOPIC_ARN", topic)
@@ -36,11 +49,11 @@ def event(data, action=None):
     return {"body": json.dumps(data), "pathParameters": {"action": action}}
 
 
-def new_trip():
+def new_trip(**options):
     t = app.now()
     result = app.create_handler(event({"leg1": {"train": "L1", "scheduledArrivalEpoch": t + 600},
                                       "leg2": {"train": "L2", "scheduledDepartureEpoch": t + 1800},
-                                      "riderProfile": "normal"}), None)
+                                      "riderProfile": "normal", **options}), None)
     assert result["statusCode"] == 200
     return json.loads(result["body"])
 
@@ -51,25 +64,41 @@ def sim(trip_id, action, **data):
     return json.loads(result["body"])
 
 
-def test_demo_flow(resources, monkeypatch):
-    sns, topic = resources
-    sent = []
-    original = sns.publish
-    # Intercept only SNS sends and retain real moto publish validation.
+@pytest.fixture
+def clock(monkeypatch):
+    # Start one second before a minute boundary.
+    value = [1_800_000_059]
+    monkeypatch.setattr(app, "now", lambda: value[0])
+    return value
+
+
+@pytest.fixture
+def publish(resources, monkeypatch):
+    sns, _ = resources
     real_client = boto3.client
-    class RecordingSNS:
-        def publish(self, **kwargs):
-            sent.append(json.loads(kwargs["Message"]))
-            return original(**kwargs)
-    monkeypatch.setattr(app.boto3, "client", lambda name, *a, **k: RecordingSNS() if name == "sns" else real_client(name, *a, **k))
+    monkeypatch.setattr(sns, "publish", Mock(wraps=sns.publish))
+    monkeypatch.setattr(app.boto3, "client", lambda name, *a, **k: sns if name == "sns" else real_client(name, *a, **k))
+    return sns.publish
+
+
+def test_demo_flow(publish, clock):
     trip = new_trip()
     tid = trip["tripId"]
     assert trip["state"] == "CLEAR"
     assert sim(tid, "delay", addMinutes=12)["state"] == "CLEAR"
-    assert sim(tid, "delay", addMinutes=0)["state"] == "AMBER"
+    clock[0] += 1
+    assert app.poller({}, None)["processed"] == 0
+    assert app.trip_by_id(tid)["state"] == "CLEAR"
+    clock[0] += 59
+    assert app.poller({}, None)["processed"] == 1
+    assert app.trip_by_id(tid)["state"] == "AMBER"
     assert sim(tid, "delay", addMinutes=15)["state"] == "RED"
+    assert app.trip_by_id(tid)["nextPollEpoch"] == clock[0] + 300
     assert sim(tid, "delay", addMinutes=0)["state"] == "RED"
+    sent = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]
     assert [m["state"] for m in sent] == ["AMBER", "RED"]
+    for call in publish.call_args_list:
+        assert call.kwargs["MessageAttributes"]["tripId"] == {"DataType": "String", "StringValue": tid}
 
 
 def test_freeze_and_reset(resources):
@@ -83,6 +112,45 @@ def test_freeze_and_reset(resources):
     assert sim(tid, "reset")["leg1"]["delayMin"] == 0
 
 
+def test_reset_after_arrival_rebases_both_legs_and_ttls(resources, clock):
+    tid = new_trip()["tripId"]
+    for delay in (601, 900):
+        clock[0] += delay
+        app.evaluate(tid)
+        assert app.trip_by_id(tid)["completed"]
+        reset = sim(tid, "reset")
+        assert reset["state"] == "CLEAR"
+        assert reset["leg1"]["etaEpoch"] == clock[0] + 600
+        assert reset["leg2"]["depEpoch"] == clock[0] + 1800
+        assert reset["leg1"]["positionKm"] == 0
+        trip = app.trip_by_id(tid)
+        assert trip["createdAt"] == clock[0] and not trip["completed"]
+        assert app.cache_for(trip)["expiresAt"] == trip["expiresAt"] == clock[0] + 1800 + 7200
+        assert sim(tid, "delay", addMinutes=1)["leg1"]["delayMin"] == 1
+
+
+def test_frozen_feed_age_alone_can_trigger_amber(publish, clock):
+    tid = new_trip()["tripId"]
+    sim(tid, "freeze", freeze=True)
+    start = clock[0]
+    assert app.evaluate(tid, start + 299)["dataStale"] is False
+    assert app.evaluate(tid, start + 300)["dataStale"] is True
+    assert app.evaluate(tid, start + 20 * 60)["state"] == "CLEAR"
+    assert app.evaluate(tid, start + 21 * 60)["state"] == "AMBER"
+    alert = json.loads(publish.call_args.kwargs["Message"])
+    assert "stale" in alert["message"] and alert["dataAgeMin"] == 21
+
+
+def test_remaining_stops_follow_inbound_position(resources, clock, monkeypatch):
+    tid = new_trip()["tripId"]
+    assess = Mock(wraps=app.assess)
+    monkeypatch.setattr(app, "assess", assess)
+    for elapsed in (0, 300, 550, 600):
+        clock[0] = int(app.trip_by_id(tid)["createdAt"]) + elapsed
+        sim(tid, "delay", addMinutes=0)
+    assert [call.args[3] for call in assess.call_args_list] == [3, 2, 1, 0]
+
+
 def test_contract_mock_and_errors(resources):
     result = app.state_handler({"pathParameters": {"tripId": "mock"}}, None)
     assert json.loads(result["body"])["state"] == "AMBER"
@@ -90,6 +158,65 @@ def test_contract_mock_and_errors(resources):
     assert missing["statusCode"] == 404
     invalid = app.create_handler(event({"riderProfile": "unknown"}), None)
     assert invalid["statusCode"] == 400
+
+
+def test_subscriptions_filter_by_trip_and_keep_email_out_of_snapshots(resources, publish, clock):
+    sns, topic = resources
+    new_trip()
+    assert sns.list_subscriptions_by_topic(TopicArn=topic)["Subscriptions"] == []
+    first = new_trip(email="rider+1@example.org")
+    second = new_trip(email="rider2@example.org")
+    third = new_trip(email="rider+1@example.org")
+    assert "rider+1" not in json.dumps(first)
+    assert "rider+1" not in app.encode(app.trip_by_id(first["tripId"]))
+    policies = {}
+    for sub in sns.list_subscriptions_by_topic(TopicArn=topic)["Subscriptions"]:
+        assert sub["Protocol"] == "email"
+        attrs = sns.get_subscription_attributes(SubscriptionArn=sub["SubscriptionArn"])["Attributes"]
+        policies[sub["Endpoint"]] = json.loads(attrs["FilterPolicy"])
+    assert policies == {
+        "rider+1@example.org": {"tripId": [first["tripId"], third["tripId"]]},
+        "rider2@example.org": {"tripId": [second["tripId"]]},
+    }
+    sim(second["tripId"], "delay", addMinutes=27)
+    assert publish.call_args.kwargs["MessageAttributes"]["tripId"]["StringValue"] == second["tripId"]
+    assert "rider2@" not in publish.call_args.kwargs["Message"]
+
+
+def test_invalid_or_failed_subscription_does_not_create_trip(resources, monkeypatch, clock):
+    sns, topic = resources
+    payload = {"leg1": {"train": "L1", "scheduledArrivalEpoch": clock[0] + 600},
+               "leg2": {"train": "L2", "scheduledDepartureEpoch": clock[0] + 1800}}
+    for invalid in ("", None, 42, "rider@", "rider@.org", "a@b.org\ncc: b@c.org", "a" * 65 + "@example.org"):
+        result = app.create_handler(event({**payload, "email": invalid}), None)
+        assert result["statusCode"] == 400
+    assert sns.list_subscriptions_by_topic(TopicArn=topic)["Subscriptions"] == []
+    monkeypatch.setattr(sns, "subscribe", Mock(side_effect=ClientError({"Error": {"Code": "InternalError"}}, "Subscribe")))
+    monkeypatch.setattr(app.boto3, "client", lambda name: sns)
+    result = app.create_handler(event({**payload, "email": "rider@example.org"}), None)
+    assert result["statusCode"] == 503 and "rider@" not in result["body"]
+    assert app.table("TRIPS_TABLE").scan()["Count"] == 0
+
+
+def test_poller_uses_due_index_and_retires_expired_trips(resources, clock, monkeypatch):
+    expired = new_trip()["tripId"]
+    clock[0] += 10_000
+    due = new_trip()["tripId"]
+    trips = app.table("TRIPS_TABLE")
+    query = Mock(wraps=trips.query)
+    monkeypatch.setattr(trips, "query", query)
+    monkeypatch.setattr(trips, "scan", Mock(side_effect=AssertionError("unexpected table scan")))
+    table = app.table
+    monkeypatch.setattr(app, "table", lambda name: trips if name == "TRIPS_TABLE" else table(name))
+    monkeypatch.setattr(app, "invoke_evaluate", Mock(side_effect=AssertionError("unexpected Lambda invocation")))
+    assert app.poller({}, None) == {"processed": 1}
+    assert query.call_args.kwargs["IndexName"] == "DueTrips"
+    assert "nextPollEpoch" not in app.trip_by_id(expired)
+    assert app.trip_by_id(due)["nextPollEpoch"] == clock[0] + 60
+    clock[0] += 601
+    assert app.poller({}, None) == {"processed": 1}
+    assert "nextPollEpoch" not in app.trip_by_id(due)
+    assert app.poller({}, None) == {"processed": 0}
 
 
 def test_adaptive_poll(resources):
@@ -101,6 +228,25 @@ def test_adaptive_poll(resources):
     assert app.poller({}, None)["processed"] == 0
 
 
+def test_poller_lease_blocks_overlap_and_recovers_after_timeout(resources, clock):
+    tid = new_trip()["tripId"]
+    lease = {"trainKey": "__poller__", "leaseId": "previous", "expiresAt": clock[0] + 45}
+    app.save("FEED_TABLE", lease)
+    assert app.poller({}, None) == {"processed": 0}
+    assert app.trip_by_id(tid)["version"] == 0
+    assert app.load("FEED_TABLE", {"trainKey": "__poller__"}) == lease
+    clock[0] += 45
+    assert app.poller({}, None) == {"processed": 1}
+    assert app.load("FEED_TABLE", {"trainKey": "__poller__"}) is None
+
+
+def test_poller_releases_lease_on_exception(resources, monkeypatch):
+    monkeypatch.setattr(app, "poll_due_trips", Mock(side_effect=RuntimeError("failed tick")))
+    with pytest.raises(RuntimeError, match="failed tick"):
+        app.poller({}, None)
+    assert app.load("FEED_TABLE", {"trainKey": "__poller__"}) is None
+
+
 def test_far_poll_uses_five_minutes(resources):
     t = app.now()
     trip = app.create({"leg1": {"train": "L1", "scheduledArrivalEpoch": t + 3600},
@@ -109,26 +255,71 @@ def test_far_poll_uses_five_minutes(resources):
     assert 290 <= int(app.trip_by_id(trip["tripId"])["nextPollEpoch"]) - app.now() <= 300
 
 
-def test_cooldown_delivers_deferred_red_once(resources, monkeypatch):
+def test_cooldown_delivers_escalated_red_immediately_once(publish, clock, monkeypatch):
     monkeypatch.setenv("ALERT_COOLDOWN_SECONDS", "300")
-    clock = [app.now()]
-    monkeypatch.setattr(app, "now", lambda: clock[0])
     tid = new_trip()["tripId"]
     sim(tid, "delay", addMinutes=12)
+    clock[0] += 59
+    assert sim(tid, "delay", addMinutes=0)["state"] == "CLEAR"
+    clock[0] += 1
     sim(tid, "delay", addMinutes=0)
     amber = app.trip_by_id(tid)
     assert amber["state"] == "AMBER" and amber["lastAlertEpoch"] == clock[0]
+    clock[0] += 1
     sim(tid, "delay", addMinutes=15)
     red = app.trip_by_id(tid)
-    assert red["state"] == "RED" and red["pendingAlert"]["state"] == "RED"
-    assert red["lastAlertEpoch"] == amber["lastAlertEpoch"]
-    clock[0] += 301
+    assert red["state"] == red["lastAlertState"] == "RED"
+    assert "pendingAlert" not in red and red["lastAlertEpoch"] == clock[0]
+    assert publish.call_count == 2
+    # A changed itinerary at the same severity still waits for cooldown.
+    sim(tid, "delay", addMinutes=30)
+    assert app.trip_by_id(tid)["pendingAlert"]["state"] == "RED" and publish.call_count == 2
+    clock[0] += 300
     app.evaluate(tid)
     delivered = app.trip_by_id(tid)
     assert "pendingAlert" not in delivered and delivered["lastAlertEpoch"] == clock[0]
     clock[0] += 301
     app.evaluate(tid)
-    assert app.trip_by_id(tid)["lastAlertEpoch"] == delivered["lastAlertEpoch"]
+    assert publish.call_count == 3
+
+
+def test_publish_failure_restores_reservation_and_retries_after_arrival(publish, clock, monkeypatch):
+    monkeypatch.setenv("ALERT_COOLDOWN_SECONDS", "3000")
+    tid = new_trip()["tripId"]
+    sim(tid, "delay", addMinutes=12)
+    clock[0] += 60
+    sim(tid, "delay", addMinutes=0)
+    amber = app.trip_by_id(tid)
+    clock[0] += 2200
+    publish.side_effect = ClientError({"Error": {"Code": "InternalError"}}, "Publish")
+    result = app.simulator_handler(event({"tripId": tid, "addMinutes": 15}, "delay"), None)
+    assert result["statusCode"] == 503
+    failed = app.trip_by_id(tid)
+    assert failed["lastAlertState"] == "AMBER" and failed["lastAlertEpoch"] == amber["lastAlertEpoch"]
+    assert failed["pendingAlert"]["state"] == "RED" and not failed["completed"]
+    assert failed["nextPollEpoch"] == clock[0]
+    publish.side_effect = None
+    assert app.poller({}, None)["processed"] == 1
+    delivered = app.trip_by_id(tid)
+    assert delivered["completed"] and "pendingAlert" not in delivered
+    attempts = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]
+    assert [msg["state"] for msg in attempts] == ["AMBER", "RED", "RED"]
+    assert attempts[1]["eventId"] == attempts[2]["eventId"]
+
+
+def test_publish_failure_cannot_overwrite_concurrent_reset(publish, clock):
+    tid = new_trip()["tripId"]
+
+    def reset_during_send(**kwargs):
+        sim(tid, "reset")
+        raise ClientError({"Error": {"Code": "InternalError"}}, "Publish")
+
+    publish.side_effect = reset_during_send
+    result = app.simulator_handler(event({"tripId": tid, "addMinutes": 27}, "delay"), None)
+    assert result["statusCode"] == 503
+    trip = app.trip_by_id(tid)
+    assert trip["state"] == trip["lastAlertState"] == "CLEAR"
+    assert "pendingAlert" not in trip
 
 
 def test_mock_matches_shared_contract():
@@ -136,3 +327,39 @@ def test_mock_matches_shared_contract():
     expected = json.loads((Path(__file__).parents[1] / "contract" / "trip-state.example.json").read_text())
     result = app.state_handler({"pathParameters": {"tripId": "mock"}}, None)
     assert json.loads(result["body"]) == expected
+
+
+def test_india_trip_survives_simulation_and_reset(resources, clock):
+    route = {"originId": "NDLS", "interchangeId": "HWH", "destinationId": "MAS"}
+    trip = new_trip(**route)
+    assert trip["route"] == route
+    assert trip["interchange"]["station"] == "Howrah Junction"
+    assert 1250 < trip["interchange"]["distanceKm"] < 1350
+    assert trip["nextServices"] == []
+    delayed = sim(trip["tripId"], "delay", addMinutes=28)
+    assert delayed["state"] == "RED"
+    assert delayed["route"] == route
+    assert delayed["nextServices"] == []
+    clock[0] += 3600
+    reset = sim(trip["tripId"], "reset")
+    assert reset["route"] == route
+    assert reset["leg1"]["etaEpoch"] == clock[0] + 600
+
+
+@pytest.mark.parametrize("options", [{"interchangeId": "ZZZZZZ"}, {"destinationId": 3},
+                                     {"originId": "UBL"}, {"interchangeId": None}])
+def test_rejects_invalid_or_repeated_stations(resources, options):
+    t = app.now()
+    result = app.create_handler(event({"leg1": {"train": "L1", "scheduledArrivalEpoch": t + 600},
+                                      "leg2": {"train": "L2", "scheduledDepartureEpoch": t + 1800},
+                                      **options}), None)
+    assert result["statusCode"] == 400
+    assert app.table("TRIPS_TABLE").scan()["Count"] == 0
+
+
+def test_legacy_route_defaults(resources):
+    trip = app.trip_by_id(new_trip()["tripId"])
+    del trip["originId"], trip["destinationId"]
+    snapshot = app.view(trip)
+    assert snapshot["route"] == app.DEMO_ROUTE
+    assert snapshot["interchange"] == {"station": "Hubballi", "distanceKm": 142}

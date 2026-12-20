@@ -40,7 +40,7 @@ export function Trains({ map, network }: { map: Map, network: Network }) {
       demo ? mockService('CLEAR').getState(tripId) : trip,
     ]).then(([line,source]) => {
       if (signal.aborted) return
-      const track = new Track(line)
+      const track = new Track(line, network)
       const sim = new Simulation(network, source, plan)
       for (const train of sim.trains) {
         const element = document.createElement('div')

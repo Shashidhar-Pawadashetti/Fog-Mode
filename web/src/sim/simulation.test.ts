@@ -8,14 +8,14 @@ import { delay, eta } from './motion'
 
 const network = JSON.parse(readFileSync('public/data/stations.json','utf8'))
 const line = JSON.parse(readFileSync('public/data/corridor.geojson','utf8'))
-const track = new Track(line)
+const track = new Track(line, network)
 const trip = await mockService('CLEAR').getState('t1')
 const start = () => new Simulation(network, trip)
 
 describe('corridor alignment', () => {
   it('samples the OSM line in both directions with bearings at bends and bounds', () => {
-    for (const km of [0, 13.5, 51.244, 106, 142.107, 350, 501, 611.694]) {
-      expect(distance(along(lineString(line.coordinates), km), track.at(km))).toBeLessThan(.002)
+    for (const km of [0, 13.5, 51.205, 106, 142, 350, 501, 611]) {
+      expect(distance(along(lineString(line.coordinates), km <= 142 ? km * 142.107 / 142 : 142.107 + (km - 142) * (611.694 - 142.107) / 469), track.at(km))).toBeLessThan(.002)
       expect(Math.abs(track.heading(km, 1) - track.heading(km,-1))).toBeCloseTo(180,1)
     }
     expect(track.at(-4)).toEqual(track.at(0))
@@ -31,15 +31,15 @@ describe('corridor alignment', () => {
     const second = sim.trains[reverse ? 0 : 1]
     sim.advance(180)
     expect((first.actual.positionKm - first.run.stops[0].km)*first.run.direction).toBeGreaterThan(0)
-    expect(second.actual.positionKm).toBe(142.107)
+    expect(second.actual.positionKm).toBe(142)
     sim.advance(sim.departure - sim.elapsed)
-    expect(first.actual.positionKm).toBe(142.107)
-    expect(second.actual.positionKm).toBe(142.107)
+    expect(first.actual.positionKm).toBe(142)
+    expect(second.actual.positionKm).toBe(142)
     sim.advance(600)
-    expect((second.actual.positionKm - 142.107)*second.run.direction).toBeGreaterThan(0)
+    expect((second.actual.positionKm - 142)*second.run.direction).toBeGreaterThan(0)
     sim.advance(100000)
     expect(sim.complete).toBe(true)
-    expect(second.actual.positionKm).toBe(reverse ? 0 : 611.694)
+    expect(second.actual.positionKm).toBe(reverse ? 0 : 611)
     expect(second.actual.speed).toBe(0)
     expect(second.positionKm).toBe(second.actual.positionKm)
   })
@@ -57,12 +57,12 @@ it('accelerates to a configurable limit and brakes for a scheduled dwell', () =>
   sim.advance(predicted - sim.elapsed - 10)
   expect(t.actual.speed*3.6).toBeLessThan(35)
   sim.advance(15)
-  expect(t.actual.positionKm).toBe(51.244)
+  expect(t.actual.positionKm).toBe(51.205)
   expect(t.actual.speed).toBe(0)
   sim.advance(100)
-  expect(t.actual.positionKm).toBe(51.244)
+  expect(t.actual.positionKm).toBe(51.205)
   sim.advance(30)
-  expect(t.actual.positionKm).toBeGreaterThan(51.244)
+  expect(t.actual.positionKm).toBeGreaterThan(51.205)
 })
 
 it('accumulates and recovers delay without instantaneous braking', () => {
@@ -127,6 +127,6 @@ it.each(rates)('advances at %ix, pauses and resets all trains', rate => {
   expect(sim.trains[0].positionKm).toBe(before)
   sim.reset()
   expect(sim.elapsed).toBe(0)
-  expect(sim.trains.map(t => t.positionKm)).toEqual([0,142.107])
+  expect(sim.trains.map(t => t.positionKm)).toEqual([0,142])
   expect(sim.playing).toBe(false)
 })

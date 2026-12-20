@@ -14,6 +14,8 @@ Our solution has three parts:
 2. A **live map** (MapLibre) in the style of RailRadar that shows trains, tracks, stations, data freshness and the connection risk.
 3. A **simulator** so the demo is reliable, with real data feeds as a stretch goal.
 
+**Demo pitch.** A delayed train is only half the story. A rider with luggage may need extra time to cross Hubballi, and an old report makes a tight connection harder to judge. Fog Mode shows when to prepare and when to switch. In the AWS demo, EventBridge schedules checks, Lambda estimates the risk, DynamoDB stores the trip and SNS emails the rider. The train reports and later services are simulated. The risk estimate is illustrative.
+
 ## 2. Problem Statement
 
 **Challenge:** You are taking two trains home and your first train is running late. Enter both legs of the trip and get a heads-up if your connection is at risk, with the next service you could take.
@@ -87,7 +89,7 @@ The weakness of crowdsourced trackers is the frozen position. When passenger cov
 ### 5.1 User flow
 
 1. The user enters Leg 1 (train, origin, interchange station, scheduled arrival) and Leg 2 (train, scheduled departure, platform) and their rider profile (normal, luggage, step-free).
-2. The user subscribes to alerts through SNS (email or SMS).
+2. The user can enter an email address and confirm the SNS subscription to receive alerts for that trip.
 3. The system monitors the trip, more often as the interchange approaches.
 4. The system computes the probability of missing the connection and moves through three states: Clear, Amber, Red.
 5. When the state escalates, the user gets an alert with the risk, the data age and the next services.
@@ -108,22 +110,22 @@ We estimate `P(miss) = P(arrival of Leg 1 + transfer time > departure of Leg 2)`
 | State | Meaning | Enter | Exit |
 | --- | --- | --- | --- |
 | Clear | Silent; shown only on the map | Default | Below the Amber exit level |
-| Amber (Watch & Prepare) | Risk is rising; user can prepare | P > 0.25, within about 35 minutes of the interchange, two consecutive readings | P < 0.15 |
+| Amber (Watch & Prepare) | Risk is rising | P > 0.25 within 35 minutes of the interchange on two readings at least 60 seconds apart | P < 0.15 |
 | Red (Switch now) | Connection likely lost | P > 0.60, or a certain miss on fresh data | P < 0.40 |
 
 Rules that keep alerts trustworthy:
 
 - Send an alert only when the state **escalates** or the recommended next service changes.
-- Apply a cooldown of about five minutes between alerts.
-- When data is stale, the distribution widens, so the risk rises and the message says the data is old and the risk is uncertain.
-- Step-free and luggage profiles use lower thresholds so they are warned earlier.
+- An increase above the last published severity bypasses the five-minute cooldown. A change to the suggested service at the same severity waits.
+- The distribution widens as reports age. At five minutes, the map and alert text flag stale data.
+- The table uses the normal profile. Luggage riders enter Amber above 22% and Red above 55%, then exit Red below 35%. Step-free riders use 20%, 50% and 30% respectively.
 - Alerts never tell users to run. They name a calm action, such as moving toward the exit nearest the next platform.
 
 The thresholds are starting values and should be tuned with the simulator.
 
 ### 5.4 Next-service recommendation
 
-The system finds the first Leg 2 route departure after the expected arrival plus a conservative walking time (the 80th percentile), and a backup departure after it. The alert lists both with their platforms.
+The AWS demo creates synthetic departures at 35, 70 and 120 minutes after the rider’s chosen Leg 2 departure. It lists up to two that allow enough time for the walk after arrival, using the 80th percentile of walking time. Check official station information for actual departures and platforms.
 
 ### 5.5 Map experience (RailRadar-style layer)
 
@@ -151,15 +153,15 @@ The system finds the first Leg 2 route departure after the expected arrival plus
 ```
 Web app (MapLibre) ──► API Gateway ──► Lambda: create-trip ──► DynamoDB (Trips)
                                                                   │
-EventBridge Scheduler (adaptive cadence) ─────────────────────────┤
+EventBridge Scheduler (every minute) ────────────────────────────┤
         │                                                         ▼
         ▼                                           DynamoDB (FeedCache, Stations, Timetable)
-Lambda: poller ──► simulator or live feed ──► FeedCache
+Lambda: poller ──► due trips ──► simulated reports ──► FeedCache
         │
         ▼
-Lambda: evaluate ──► Monte Carlo P(miss) ──► state machine ──► Lambda: next-service lookup
+evaluate() ──► Monte Carlo P(miss) ──► state machine ──► next-service lookup
         │                                                              │
-        └──────────────────────────────► SNS topic ──► email / SMS / push
+        └──────────────────────────────► SNS topic ──► filtered email
 
 Web app ◄── API Gateway ◄── Lambda: trip-state (reads DynamoDB)
 ```
@@ -168,17 +170,17 @@ Web app ◄── API Gateway ◄── Lambda: trip-state (reads DynamoDB)
 
 | Service | Role |
 | --- | --- |
-| EventBridge Scheduler | Triggers polling and evaluation: every 5 minutes when the train is far away, every minute inside about 25 minutes of arrival, stopping after arrival |
+| EventBridge Scheduler | Runs the poller every minute. Each trip is due every five minutes when far away and every minute within 25 minutes of arrival. Polling stops after arrival on an unfrozen feed. |
 | Lambda | create-trip, poller, evaluate, next-service lookup, trip-state API, feed simulator |
 | DynamoDB | Trips, FeedCache (with TTL), Stations (transfer-time data), Timetable |
-| SNS | Delivers Amber and Red alerts by email or SMS |
+| SNS | Filters Amber and Red email alerts by trip ID for confirmed recipients |
 | API Gateway | Trip creation and trip-state endpoints for the frontend |
-| S3 and CloudFront | Hosts the frontend and the map data (GeoJSON or PMTiles) |
+| Vite and the loopback signing proxy | Serve the local demo and forward allowlisted API requests with AWS IAM authentication |
 | CloudWatch | Logs and metrics for debugging and the demo |
 
 ### DynamoDB tables
 
-- **Trips:** trip id, both legs, interchange station, rider profile, contact, alert state, last probability, pending state and streak counter.
+- **Trips** stores both legs, rider profile, risk, alert history and the next poll time. The DueTrips index lets the poller query due journeys. SNS holds the recipient address.
 - **FeedCache:** train key, reported delay, source timestamp, source name, TTL.
 - **Stations:** station id, minimum connection time, mean and spread of walking time per platform pair, platform-change probability.
 - **Timetable:** route and departure time, platform.
@@ -307,15 +309,17 @@ Member A owns the cloud and the risk engine. Member B owns the map and the user 
 
 ```json
 {
-  "tripId": "t1",
+  "tripId": "mock",
   "state": "AMBER",
   "pMiss": 0.42,
   "dataAgeMin": 6,
+  "dataStale": true,
   "mode": "simulated",
-  "interchange": { "station": "Hubballi", "distanceKm": 71.0 },
-  "leg1": { "train": "L1", "delayMin": 18, "etaEpoch": 1766200000, "lastReportEpoch": 1765999000, "positionKm": 38.2, "positionIsLive": false },
-  "leg2": { "train": "L2", "depEpoch": 1766201500, "platform": "3", "positionKm": 71.0 },
-  "nextServices": [ { "train": "L3", "depEpoch": 1766205000, "platform": "2" } ]
+  "interchange": { "station": "Hubballi", "distanceKm": 142 },
+  "leg1": { "train": "L1", "delayMin": 18, "etaEpoch": 1766200000,
+    "lastReportEpoch": 1766199000, "positionKm": 76.4, "positionIsLive": false },
+  "leg2": { "train": "L2", "depEpoch": 1766201500, "platform": "3", "positionKm": 142 },
+  "nextServices": [ { "train": "L3", "depEpoch": 1766203600, "platform": "2" } ]
 }
 ```
 
@@ -331,15 +335,12 @@ Simulator endpoints used by the demo console: `POST /sim/delay` (tripId, addMinu
 
 ## 10. Demo Plan
 
-1. Show the map with the Karnataka network and the highlighted corridor.
-2. Enter a trip: Belagavi to Hubballi (Leg 1), then Hubballi to Bengaluru (Leg 2), with Hubballi as the interchange.
-3. Start the simulation. Everything is Clear, so no alerts.
-4. Inject a delay and make updates patchy. Show the staleness cone widening and the risk ring turning amber.
-5. Show the SNS alert arriving with the risk, data age and next services.
-6. Push the delay further. The state moves to Red and the alert recommends the next train and platform.
-7. Compare with a static rule: it either alerts too early (false alarm) or too late, while Fog Mode adapts to the rider profile.
-
-Label simulated data clearly as simulated.
+1. Use cloud mode. Show the AWS source badge and explain that train reports are simulated. The `FEED_MODE` setting in `.env` is reserved for future work and currently has no effect.
+2. Create the Belagavi–Hubballi–Bengaluru trip with the normal profile, arrival in 10 minutes and a 20-minute transfer. Confirm the SNS email ahead of the demo. Allow time for subscription filters to propagate.
+3. Reset to restart the clock. Add 12 minutes once. The first reading stays Clear. A scheduled reading at least a minute later confirms Amber.
+4. Show the Amazon SNS email with the estimated risk, report age and suggested departures.
+5. Add 15 more minutes. Show the immediate Red escalation and explain that L3, L4 and L5 are synthetic offsets from the chosen departure.
+6. In a separate run, reset and freeze reports. Show the growing illustrative cone, the five-minute stale warning and the changing risk even with zero reported delay.
 
 ## 11. Risks and Mitigations
 

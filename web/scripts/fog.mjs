@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 mkdirSync('.cache',{recursive:true})
 const preview = process.argv.includes('--preview')
-  ? await (await import('vite')).preview({ preview: { host: '127.0.0.1', port: 4175, strictPort: true } })
+  ? await (await import('vite')).preview({ mode: 'mock', preview: { host: '127.0.0.1', port: 4175, strictPort: true } })
   : null
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-unsafe-swiftshader'] })
 const errors = []
@@ -67,6 +67,8 @@ try {
   await panel.getByRole('button',{name:'Normal operation'}).click()
   await panel.getByRole('button',{name:'Freeze telemetry'}).click()
   await panel.getByRole('button',{name:'Inject delay'}).click()
+  assert.equal(await page.locator('.risk').getAttribute('data-state'),'CLEAR')
+  await panel.getByLabel('Risk example').selectOption('AMBER')
   await page.waitForTimeout(2400)
   await shots('mobile')
   assert.equal(await page.locator('.risk').getAttribute('data-state'),'AMBER')

@@ -1,31 +1,32 @@
 {
-  "tripId": "t1",
+  "tripId": "mock",
   "state": "AMBER",
   "pMiss": 0.42,
   "dataAgeMin": 6,
+  "dataStale": true,
   "mode": "simulated",
   "interchange": {
     "station": "Hubballi",
-    "distanceKm": 71
+    "distanceKm": 142
   },
   "leg1": {
     "train": "L1",
     "delayMin": 18,
     "etaEpoch": 1766200000,
-    "lastReportEpoch": 1765999000,
-    "positionKm": 38.2,
+    "lastReportEpoch": 1766199000,
+    "positionKm": 76.4,
     "positionIsLive": false
   },
   "leg2": {
     "train": "L2",
     "depEpoch": 1766201500,
     "platform": "3",
-    "positionKm": 71
+    "positionKm": 142
   },
   "nextServices": [
     {
       "train": "L3",
-      "depEpoch": 1766205000,
+      "depEpoch": 1766203600,
       "platform": "2"
     }
   ]

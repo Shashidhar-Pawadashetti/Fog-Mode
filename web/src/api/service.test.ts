@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { tripSchema } from './contract'
 import { mockService, httpService } from './service'
+import { sourceFor } from './source'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -12,15 +13,29 @@ it.each(['CLEAR', 'AMBER', 'RED'] as const)('loads a valid %s snapshot', async s
   expect(tripSchema.safeParse({ ...trip, leg1: {} }).success).toBe(false)
 })
 
-it('steps through sample scenarios and resets', async () => {
+it('defaults to AWS in dev and production with explicit offline and integration modes', () => {
+  expect(sourceFor('development')).toBe('cloud')
+  expect(sourceFor('production')).toBe('cloud')
+  expect(sourceFor('mock', 'cloud')).toBe('mock')
+  expect(sourceFor('cloud', 'mock')).toBe('cloud')
+  expect(sourceFor('integration')).toBe('integration')
+  expect(sourceFor('development', 'http')).toBe('http')
+  expect(sourceFor('development', 'mock')).toBe('mock')
+  expect(() => sourceFor('development', 'typo')).toThrow()
+})
+
+it('keeps fixtures immutable and refuses to classify simulator changes', async () => {
   const api = mockService('CLEAR')
   const tripId = 't1'
-  await api.simulate('freeze', { tripId, freeze: true })
-  expect((await api.getState(tripId)).state).toBe('AMBER')
-  await api.simulate('delay', { tripId, addMinutes: 15 })
-  expect((await api.getState(tripId)).state).toBe('RED')
-  await api.simulate('reset', { tripId })
+  await expect(api.simulate('freeze', { tripId, freeze: true })).rejects.toThrow('read-only')
+  await expect(api.simulate('delay', { tripId, addMinutes: 15 })).rejects.toThrow('read-only')
   expect((await api.getState(tripId)).state).toBe('CLEAR')
+})
+
+it('preserves backend staleness even for a Clear trip', async () => {
+  const trip = await mockService('CLEAR').getState('x')
+  expect(tripSchema.parse({ ...trip, dataStale: true }).dataStale).toBe(true)
+  expect(tripSchema.safeParse({ ...trip, dataStale: 'false' }).success).toBe(false)
 })
 
 it('encodes the trip ID, sends simulator fields and rejects failed or malformed responses', async () => {
