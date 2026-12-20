@@ -107,3 +107,73 @@ For the default normal trip on the BGM → UBL → SBC route, add 12 minutes and
 The signing proxy is for one trusted local operator. Public use needs per-user authorization. The shared topic must have no unfiltered subscribers. SNS may deliver a message more than once. A publish exception restores the reservation for retry using the event ID. An abrupt process exit between the conditional write and publish still needs a durable outbox for guaranteed recovery. Concurrent creations for the same address can race on the SNS filter. Eight logical index shards distribute due-trip writes and queries, but the serial poller is still sized for the demo; larger deployments need throughput measurements, bounded batches and parallel work dispatch. IAM and throttling protect this trusted-operator API; production use also needs trip ownership and recipient authorization.
 
 Unsubscribe test addresses and remove the stack after the event when monitoring is no longer needed. Keep local credentials, generated builds and previous archives private. From the repository root, use `python backend/scripts/package_source.py` for a fresh source ZIP after staging any new source files. It includes working copies of tracked files only and excludes environments, caches, builds and local secrets. Never redistribute the original ZIP.
+
+
+## RailRadar integration (feature/live-data)
+
+**Default:** simulated. This feature branch does not require an AWS deployment or a provider
+key for development. No real API response has been collected yet. All committed RailRadar-shaped
+fixtures are explicitly synthetic.
+
+### Offline replay (Windows PowerShell)
+
+In terminal 1, from the repository root (install backend development requirements first if needed):
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe ..\web\scripts\local_api.py --replay --speed 10
+```
+
+In terminal 2, from the repository root:
+
+```powershell
+cd web
+$env:VITE_ENABLE_LIVE = 'true'
+npm.cmd run dev -- --mode integration
+```
+
+Open http://127.0.0.1:5174 and choose **Synthetic replay planner**. Use BGM → UBL → SBC,
+today's IST dates (the onward date may be tomorrow near midnight), search trains, and choose
+90001 and 90002. These identifiers, times, positions and delays are **invented test fixtures**.
+The accelerated sequence demonstrates a changing delay and recovery; restart the local server
+for a fresh run. 90003 is a synthetic alternative. No external API, AWS or email delivery is used.
+Stop the local server with Ctrl+C. Run `backend\.venv\Scripts\python.exe web\scripts\smoke-replay.py`
+from the root to verify the HTTP flow on an isolated loopback port.
+
+### Live configuration (future deployment, not performed here)
+
+- Set template `FeedMode=live` (or `hybrid` for explicitly labelled what-if trips).
+  Keep `simulated` for the safe baseline. The local-only replay mode is not a cloud template value.
+- Rotate any previously exposed RailRadar key. Put the replacement in the configured
+  `RailRadarKeyParameter` SSM **SecureString** (default /fog-mode/railradar/api-key).
+  Never put a key in Git, frontend variables or Lambda environment values.
+  Configure `RailRadarBillingPeriod` to one stable ID per confirmed provider billing period,
+  not a daily/monthly rolling calendar reset. Do not change it to bypass the budget.
+- Official developer docs: https://railradar.in/docs and https://railradar.in/terms.
+  The currently documented free tier was 500 requests per billing month and 30/min, not
+  300/day. Verify current terms, attribution and demo eligibility before enabling real calls.
+  Local conservative defaults are 450 per billing period, 100/day and 20/min; every
+  request attempt (including retry) reserves conditional DynamoDB counters. A failed
+  reservation can conservatively consume an earlier counter slot.
+- Shared cache keys: train + source journey date for live data, train number for schedules (24h),
+  and route + boarding date for search (6h). A conditional refresh lease limits duplicate calls.
+  Polling begins 90 minutes before scheduled interchange arrival, every 5 minutes, and every
+  2 minutes in the final 30 minutes. A 3-second transport timeout, one transient retry,
+  persisted circuit breaker and provider monthly-exhaustion flag protect the budget.
+- The planner searches both legs using boarding dates, then verifies each selection against its
+  timetable. The provider's source journey date can differ from the boarding date.
+  Real alternatives currently come from the selected onward **boarding date** only; platform
+  is unknown unless obtained from a verified schedule. No booking/seat availability is claimed.
+- Real risk is unavailable until usable inbound and onward reports exist. A failed request
+  retains the prior raw report and its original timestamp; missing/cancelled reports expose
+  null delay and null miss probability, never zero as a fabricated observation.
+  Risk is still an uncalibrated model using assumed walking times outside the demo interchange.
+  The demo corridor projects known inbound distances onto existing map geometry;
+  nationwide tracks are not validated and no onward GPS is invented.
+- Live mode disables injection/freeze/reset. Hybrid delay overlays are explicitly simulated and
+  do not send notifications. The browser never sees provider credentials, and the proxy only
+  allows specific API routes.
+- Real recorded journey replay, actual response-schema verification, provider terms confirmation,
+  cloud end-to-end validation, real station transfer data and broader timetable coverage remain
+  follow-up work. These limitations must be stated in the pitch. RailRadar is independent of
+  Indian Railways; do not present it as official railway telemetry.

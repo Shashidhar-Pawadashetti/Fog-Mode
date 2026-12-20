@@ -14,7 +14,7 @@ from botocore.httpsession import URLLib3Session
 
 HOST = re.compile(r"[a-z0-9]+[.]execute-api[.]([a-z0-9-]+)[.]amazonaws[.]com")
 READ = re.compile(r"/trip-state/[a-zA-Z0-9_-]{1,100}")
-WRITE = {"/create-trip", "/sim/delay", "/sim/freeze", "/sim/reset"}
+WRITE = {"/planner/trains", "/create-trip", "/sim/delay", "/sim/freeze", "/sim/reset"}
 
 
 def demo_profile():

@@ -56,7 +56,7 @@ export const isMock = source === 'mock'
 const loopback = integration || source === 'cloud'
 export const apiBase = loopback ? '/api' : env.VITE_API_BASE_URL
 export const apiControls = !isMock && !!apiBase
-export const tripId = env.VITE_TRIP_ID?.trim() || (integration ? 'mock' : isMock ? 'fixture' : '')
+export const tripId = env.VITE_TRIP_ID?.trim() || (integration && env.VITE_ENABLE_LIVE !== 'true' ? 'mock' : isMock ? 'fixture' : '')
 export const trips = isMock
   ? mockService(riskState.catch('CLEAR').parse(env.VITE_MOCK_STATE))
   : httpService(loopback ? '/api/trip-state/{tripId}'
