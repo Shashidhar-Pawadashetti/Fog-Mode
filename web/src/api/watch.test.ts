@@ -16,7 +16,13 @@ it('tracks first observations independently with strict greater-than rule',()=>{
   const red=record(same,{...t,state:'RED'},'normal',4)
   expect(red.notice?.state).toBe('RED')
   expect(red.fog).toBe(2)
-  expect(record(red,t,'normal').notice).toBeUndefined()
+  const eased=record(red,{...t,state:'AMBER'},'normal',5)
+  expect(eased.notice).toMatchObject({ previousState:'RED', state:'AMBER' })
+  const clear=record(eased,t,'normal',6)
+  expect(clear.notice).toMatchObject({ previousState:'AMBER', state:'CLEAR' })
+  expect(record({...clear,notice:undefined},t,'normal',7).notice).toBeUndefined()
+  expect(record(red,t,'normal').notice?.previousState).toBe('RED')
+  expect(record({samples:[]},t,'normal').notice).toBeUndefined()
 })
 it('bounds history and respects profile thresholds',()=>{
   let s:Trace={samples:[]}

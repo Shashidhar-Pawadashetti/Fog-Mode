@@ -16,7 +16,11 @@ export default defineConfig(({ mode }) => {
   } : {}
   return {
     plugins: [react(), tailwind()],
-    build: { outDir: mode === 'mock' ? '.cache/mock-dist' : 'dist' },
+    build: {
+      outDir: mode === 'mock' ? '.cache/mock-dist' : 'dist',
+      // Keep the lazy map engine cacheable across application releases.
+      rollupOptions: { output: { manualChunks: { maplibre: ['maplibre-gl'] } } },
+    },
     server: { watch: { ignored: ['**/.cache/**'] }, ...loopback },
     preview: loopback,
   }

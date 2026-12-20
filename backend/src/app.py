@@ -1,4 +1,5 @@
 """Lambda handlers. Internal storage uses Decimal; external JSON uses numbers."""
+import hashlib
 import json
 import logging
 import math
@@ -18,7 +19,14 @@ from seed_data import INBOUND_STOPS_KM, STATIONS, SERVICES
 LOG = logging.getLogger(__name__)
 LOG.setLevel(logging.INFO)
 STALE_AFTER_SECONDS = 300
+# Keep the existing DueTrips key schema. Only the stored mode is suffixed.
+POLL_SHARDS = 8
 DEMO_ROUTE = {"originId": "BGM", "interchangeId": "UBL", "destinationId": "SBC"}
+
+
+def poll_key(trip_id):
+    return f"simulated#{int(trip_id[:8], 16) % POLL_SHARDS}"
+
 
 
 @lru_cache(maxsize=1)
@@ -126,6 +134,8 @@ def replace_trip(trip):
     """Optimistic concurrency for poller and simulator writes."""
     if trip["completed"]:
         trip.pop("nextPollEpoch", None)  # Remove from the sparse due-time index.
+    elif trip["mode"] == "simulated" and "nextPollEpoch" in trip:
+        trip["mode"] = poll_key(trip["tripId"])
     previous = int(trip.get("version", 0))
     trip["version"] = previous + 1
     table("TRIPS_TABLE").put_item(Item=to_db(trip), ConditionExpression="#v = :v",
@@ -133,8 +143,12 @@ def replace_trip(trip):
                                   ExpressionAttributeValues={":v": previous})
 
 
-def subscribe_email(email, trip_id, t):
-    """Keep recipient addresses in SNS only. One endpoint can monitor several trips."""
+def email_digest(endpoint):
+    return hashlib.sha256(endpoint.lower().encode("utf-8")).hexdigest()
+
+
+def subscribe_email(email, trip, t):
+    """Keep raw addresses in SNS only. Never initiate an unapproved confirmation."""
     if not isinstance(email, str) or len(email) > 254 or not email.isascii():
         raise ValueError("Invalid alert email")
     local, _, domain = email.partition("@")
@@ -143,19 +157,54 @@ def subscribe_email(email, trip_id, t):
             or not re.fullmatch(r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}", domain)):
         raise ValueError("Invalid alert email")
     endpoint = f"{local}@{domain.lower()}"
+    digest = email_digest(endpoint)
+    status = link_subscription(digest, trip["tripId"], t)
+    if status is None:
+        approved = os.getenv("ALERT_EMAIL_HASHES", "").split(",")
+        if digest not in approved:
+            trip["emailStatus"] = "unavailable"
+            return
+        # A conditional claim also covers concurrent creates and SNS list lag.
+        cache = table("FEED_TABLE")
+        key = {"trainKey": "confirmation#" + digest}
+        try:
+            cache.put_item(Item={**key, "expiresAt": t + 300},
+                           ConditionExpression="attribute_not_exists(trainKey) OR expiresAt <= :t",
+                           ExpressionAttributeValues={":t": t})
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+        else:
+            try:
+                boto3.client("sns").subscribe(
+                    TopicArn=os.environ["ALERT_TOPIC_ARN"], Protocol="email", Endpoint=endpoint,
+                    Attributes={"FilterPolicy": encode({"tripId": [trip["tripId"]]})})
+            except Exception:
+                cache.delete_item(Key=key)
+                raise
+        status = "pending"
+    trip["emailStatus"] = status
+    if status == "pending":
+        trip["pendingEmailDigest"] = digest
+
+
+def link_subscription(digest, trip_id, t):
+    """Link an existing endpoint, never send a confirmation from the scheduler."""
     sns = boto3.client("sns")
     topic = os.environ["ALERT_TOPIC_ARN"]
-    # SNS deduplicates by topic and endpoint. Preserve other active trips when
-    # a confirmed recipient starts another journey on this topic.
     for page in sns.get_paginator("list_subscriptions_by_topic").paginate(TopicArn=topic):
         for sub in page["Subscriptions"]:
-            if sub["Protocol"] != "email" or sub["Endpoint"] != endpoint:
+            if sub["Protocol"] != "email" or email_digest(sub["Endpoint"]) != digest:
                 continue
             arn = sub["SubscriptionArn"]
             if not arn.startswith("arn:"):
-                raise ValueError("Confirm the pending SNS subscription before adding another trip")
+                return "pending"
             attrs = sns.get_subscription_attributes(SubscriptionArn=arn)["Attributes"]
+            if attrs.get("PendingConfirmation") == "true":
+                return "pending"
             ids = json.loads(attrs.get("FilterPolicy", "{}")).get("tripId", [])
+            if trip_id in ids:
+                return "subscribed"
             active = []
             for previous_id in ids:
                 previous = load("TRIPS_TABLE", {"tripId": previous_id})
@@ -163,9 +212,21 @@ def subscribe_email(email, trip_id, t):
                     active.append(previous_id)
             sns.set_subscription_attributes(SubscriptionArn=arn, AttributeName="FilterPolicy",
                                             AttributeValue=encode({"tripId": active + [trip_id]}))
-            return
-    sns.subscribe(TopicArn=topic, Protocol="email", Endpoint=endpoint,
-                  Attributes={"FilterPolicy": encode({"tripId": [trip_id]})})
+            return "subscribed"
+    return None
+
+
+def reconcile_email(trip, t):
+    if "pendingEmailDigest" not in trip:
+        return
+    try:
+        status = link_subscription(trip["pendingEmailDigest"], trip["tripId"], t)
+    except ClientError as exc:
+        LOG.warning("Email linking deferred: %s", exc.response["Error"]["Code"])
+        return
+    if status == "subscribed":
+        trip["emailStatus"] = status
+        del trip["pendingEmailDigest"]
 
 
 def create(data):
@@ -187,7 +248,8 @@ def create(data):
         raise ValueError("Choose three different stations")
     if route == DEMO_ROUTE and not load("STATIONS_TABLE", {"stationId": route["interchangeId"]}):
         raise ValueError("Station seed data missing")
-    trip = {"tripId": uuid.uuid4().hex, "version": 0, "mode": "simulated", "state": "CLEAR",
+    trip_id = uuid.uuid4().hex
+    trip = {"tripId": trip_id, "version": 0, "mode": poll_key(trip_id), "state": "CLEAR",
             "riderProfile": profile, **route, "routeId": route["interchangeId"] + "-" + route["destinationId"],
             "leg1": {"train": str(leg1["train"])[:20], "scheduledArrivalEpoch": arrival},
             "leg2": {"train": str(leg2["train"])[:20], "scheduledDepartureEpoch": departure,
@@ -197,7 +259,7 @@ def create(data):
             "lastAlertState": "CLEAR", "lastAlertEpoch": 0, "streak": 0, "pendingState": None,
             "nextServices": [], "completed": False}
     if "email" in data:
-        subscribe_email(data["email"], trip["tripId"], t)
+        subscribe_email(data["email"], trip, t)
     refresh_feed(trip, t)
     save("TRIPS_TABLE", trip)
     return trip
@@ -225,7 +287,8 @@ def view(trip, t=None):
     feed = cache_for(trip)
     last_report = int(feed.get("lastReportEpoch", trip["createdAt"]))
     return {"tripId": trip["tripId"], "state": trip["state"], "pMiss": float(trip["pMiss"]),
-            "dataAgeMin": round(max(0, t - last_report) / 60, 2), "mode": trip["mode"],
+            "dataAgeMin": round(max(0, t - last_report) / 60, 2), "mode": trip["mode"].partition("#")[0],
+            **({"emailStatus": trip["emailStatus"]} if "emailStatus" in trip else {}),
             "dataStale": t - last_report >= STALE_AFTER_SECONDS,
             "route": route_for(trip),
             "interchange": {"station": station["name"], "distanceKm": float(station["distanceKm"])},
@@ -299,20 +362,21 @@ def evaluate(trip_id, t=None):
         trip.pop("amberSinceEpoch", None)
     services = alternatives(trip, max(arrival, t), station)
     old_services = trip.get("nextServices", [])
-    escalation = ORDER[state] > ORDER[trip["state"]]
-    changed = old_services != services and state != "CLEAR" and trip["state"] != "CLEAR"
-    if state == "CLEAR":
-        trip.pop("pendingAlert", None)
-    elif escalation or changed:
-        trip["pendingAlert"] = {"state": state, "services": services, "eventId": uuid.uuid4().hex}
-    alert = trip.get("pendingAlert")
-    if alert and alert["state"] != state:
-        trip.pop("pendingAlert", None)
-        alert = None
     last_state = trip.get("lastAlertState", "CLEAR")
     last_epoch = int(trip["lastAlertEpoch"])
+    state_change = state != last_state
+    changed_services = old_services != services and state != "CLEAR" and trip["state"] == state
+    alert = trip.get("pendingAlert")
+    if alert and alert["state"] != state:
+        trip.pop("pendingAlert")
+        alert = None
+    # Retry the same event after a failed publish. A warning that never went
+    # out cannot produce a recovery, and an explicit reset clears the history.
+    if (state_change or changed_services) and not alert:
+        alert = {"state": state, "eventId": uuid.uuid4().hex}
+        trip["pendingAlert"] = alert
     cooldown = int(os.getenv("ALERT_COOLDOWN_SECONDS", "300"))
-    publish = bool(alert and (ORDER[alert["state"]] > ORDER[last_state] or t - last_epoch >= cooldown))
+    publish = bool(alert and (state_change or t - last_epoch >= cooldown))
     if publish:
         trip.update(lastAlertEpoch=t, lastAlertState=state, lastAlertId=alert["eventId"])
         trip.pop("pendingAlert", None)
@@ -323,14 +387,20 @@ def evaluate(trip_id, t=None):
     if publish:
         try:
             result = view(trip, t)
-            text = "Connection risk changed. "
+            recovery = ORDER[state] < ORDER[last_state]
+            if recovery:
+                text = (f"Connection risk recovered from {last_state} to CLEAR. " if state == "CLEAR"
+                        else f"Connection risk decreased from {last_state} to AMBER. Remain prepared. ")
+            else:
+                text = "Connection risk changed. "
             if result["dataStale"]:
                 text += "The last report is stale. The estimate is uncertain. "
-            message = {"eventId": alert["eventId"], **result,
+            message = {"eventId": alert["eventId"], "previousState": last_state, **result,
                        "message": text + "Confirm departures with station announcements. Do not run."}
             boto3.client("sns").publish(
                 TopicArn=os.environ["ALERT_TOPIC_ARN"],
-                Subject=f"Fog Mode demo: {state} connection risk", Message=encode(message),
+                Subject=(f"Fog Mode demo: risk eased from {last_state} to {state}" if recovery
+                         else f"Fog Mode demo: {state} connection risk"), Message=encode(message),
                 MessageAttributes={"tripId": {"DataType": "String", "StringValue": trip_id}})
             return result
         except Exception:
@@ -426,8 +496,15 @@ def poller(event, context):
 
 def poll_due_trips(t):
     trips = table("TRIPS_TABLE")
+    # Rotate the first shard so a busy prefix doesn't always go first.
+    keys = [f"simulated#{(t // 60 + offset) % POLL_SHARDS}" for offset in range(POLL_SHARDS)]
+    keys.append("simulated")  # Drain legacy items as they become due.
+    return {"processed": sum(poll_partition(trips, key, t) for key in keys)}
+
+
+def poll_partition(trips, partition, t):
     params = {"IndexName": "DueTrips",
-              "KeyConditionExpression": Key("mode").eq("simulated") & Key("nextPollEpoch").lte(t)}
+              "KeyConditionExpression": Key("mode").eq(partition) & Key("nextPollEpoch").lte(t)}
     processed = 0
     while True:
         page = trips.query(**params)
@@ -435,13 +512,15 @@ def poll_due_trips(t):
             # Index entries are eventually consistent. Read the current version
             # before claiming due work and tolerate concurrent resets / TTL.
             trip = trips.get_item(Key={"tripId": key["tripId"]}, ConsistentRead=True).get("Item")
-            if not trip or "nextPollEpoch" not in trip or int(trip["nextPollEpoch"]) > t:
+            if (not trip or trip["mode"] != partition or "nextPollEpoch" not in trip
+                    or int(trip["nextPollEpoch"]) > t):
                 continue
             try:
                 if trip["completed"] or int(trip["expiresAt"]) <= t:
                     trip.pop("nextPollEpoch")
                     replace_trip(trip)
                     continue
+                reconcile_email(trip, t)
                 trip["nextPollEpoch"] = next_poll_epoch(trip, t)
                 replace_trip(trip)
                 refresh_feed(trip, t)
@@ -454,7 +533,7 @@ def poll_due_trips(t):
         if "LastEvaluatedKey" not in page:
             break
         params["ExclusiveStartKey"] = page["LastEvaluatedKey"]
-    return {"processed": processed}
+    return processed
 
 
 def evaluate_handler(event, context):

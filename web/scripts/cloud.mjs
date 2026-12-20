@@ -15,6 +15,7 @@ try {
     const snapshot = JSON.parse(readFileSync('mocks/clear.json', 'utf8'))
     const requests = []
     let selected
+    let state = 'CLEAR'
     await page.route('**/api/**', async route => {
       const request = route.request()
       const path = new URL(request.url()).pathname
@@ -25,7 +26,8 @@ try {
       }
       const stale = request.method() === 'GET'
       await route.fulfill({
-        json: { ...snapshot, route: selected,
+        json: { ...snapshot, route: selected, state,
+          emailStatus: selected?.interchangeId === 'HWH' ? 'unavailable' : 'pending',
           ...(selected?.interchangeId === 'HWH' && {
             interchange: { station: 'Howrah Junction', distanceKm: 1300 }, nextServices: [],
           }), tripId: 'created-trip', dataAgeMin: stale ? 5 : 0, dataStale: stale },
@@ -33,6 +35,8 @@ try {
     })
     await page.goto(server.resolvedUrls.local[0], { waitUntil: 'domcontentloaded' })
     assert.equal(await page.locator('.feed').innerText(), 'Source: AWS')
+    await page.getByText('Belagavi → Hubballi → Bengaluru', { exact: true }).waitFor()
+    await page.getByText('Create a connection between any stations').click()
     await page.getByLabel('Alert email (optional)').fill('rider@example.com')
     assert.deepEqual(requests, [])
     await page.getByRole('button', { name: 'Create trip', exact: true }).click()
@@ -43,6 +47,14 @@ try {
     await page.getByRole('button', { name: 'Refresh', exact: true }).click()
     await page.locator('.risk[data-state="CLEAR"] .risk-stale').waitFor()
     assert.equal(requests[1].path, '/api/trip-state/created-trip')
+    const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
+    state = 'RED'
+    await refresh.click()
+    await page.locator('.api-notice [data-risk="RED"]').waitFor()
+    state = 'CLEAR'
+    await refresh.click()
+    await page.getByText('Connection risk recovered').waitFor()
+    await page.getByLabel('Dismiss alert').click()
     const pick = async (name, query) => {
       const field = page.getByRole('combobox', { name, exact: true })
       await field.fill(query)
@@ -60,7 +72,9 @@ try {
     await page.getByText('NDLS → HWH → MAS').waitFor()
     assert.deepEqual(selected, { originId: 'NDLS', interchangeId: 'HWH', destinationId: 'MAS' })
     await page.getByLabel('Howrah connection risk').waitFor()
-    assert.equal(await page.locator('.api-train').count(), 0)
+    await page.getByText(/Email needs operator approval/).waitFor()
+    await page.getByText(/No timetable or later services/).waitFor()
+    assert.equal(await page.locator('.api-pin').count(), 0)
     await page.setViewportSize({ width: 390, height: 844 })
     await page.getByLabel('Show all India').click()
     await pick('Search stations', 'SANG')

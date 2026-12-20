@@ -7,6 +7,13 @@ Parameters:
     Default: ''
     Description: Optional IAM role ARN allowed to assume the limited demo API role.
     AllowedPattern: '^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+$'
+  AlertEmailHashes:
+    Type: String
+    Default: ''
+    NoEcho: true
+    MaxLength: 1949
+    AllowedPattern: '^([a-f0-9]{64}(,[a-f0-9]{64})*)?$'
+    Description: SHA-256 hashes of approved lowercase email addresses, comma separated. Empty disables new confirmations.
   AlertCooldownSeconds:
     Type: Number
     Default: 300
@@ -93,6 +100,7 @@ Resources:
         - AttributeName: tripId
           KeyType: HASH
       GlobalSecondaryIndexes:
+        # mode stores simulated#0 through simulated#7. Preserve the legacy schema.
         - IndexName: DueTrips
           KeySchema:
             - AttributeName: mode
@@ -147,6 +155,7 @@ Resources:
       Handler: app.create_handler
       Environment:
         Variables:
+          ALERT_EMAIL_HASHES: !Ref AlertEmailHashes
           ALERT_TOPIC_ARN: !Ref Alerts
       Policies:
         - Statement:
@@ -237,6 +246,12 @@ Resources:
       Handler: app.poller
       Policies:
         - Statement:
+            - Effect: Allow
+              Action:
+                - sns:ListSubscriptionsByTopic
+                - sns:GetSubscriptionAttributes
+                - sns:SetSubscriptionAttributes
+              Resource: !Ref Alerts
             - Effect: Allow
               Action: dynamodb:Query
               Resource: !Sub '${Trips.Arn}/index/DueTrips'

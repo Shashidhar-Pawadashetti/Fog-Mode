@@ -40,6 +40,8 @@ def resources(monkeypatch):
         topic = sns.create_topic(Name="demo")["TopicArn"]
         monkeypatch.setenv("ALERT_TOPIC_ARN", topic)
         monkeypatch.setenv("ALERT_COOLDOWN_SECONDS", "0")
+        monkeypatch.setenv("ALERT_EMAIL_HASHES", ",".join(app.email_digest(e) for e in
+                           ("rider+1@example.org", "rider2@example.org", "rider@example.org")))
         app.seed_handler({}, None)
         monkeypatch.setattr(app, "invoke_evaluate", app.evaluate)
         yield sns, topic
@@ -363,3 +365,103 @@ def test_legacy_route_defaults(resources):
     snapshot = app.view(trip)
     assert snapshot["route"] == app.DEMO_ROUTE
     assert snapshot["interchange"] == {"station": "Hubballi", "distanceKm": 142}
+
+
+def test_red_eases_to_amber_then_clear_once_even_inside_cooldown(publish, clock, monkeypatch):
+    monkeypatch.setenv("ALERT_COOLDOWN_SECONDS", "300")
+    tid = new_trip()["tripId"]
+    for minutes in [27, -15, 0, -12, 0, 27]:
+        sim(tid, "delay", addMinutes=minutes)
+    messages = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]
+    assert [m["state"] for m in messages] == ["RED", "AMBER", "CLEAR", "RED"]
+    assert messages[1]["previousState"] == "RED" and "decreased" in messages[1]["message"]
+    assert messages[2]["previousState"] == "AMBER" and "recovered" in messages[2]["message"]
+    sim(tid, "reset")
+    assert publish.call_count == 4
+
+
+def test_clear_recovery_retries_same_event_and_supersedes_deferred_warning(publish, clock, monkeypatch):
+    monkeypatch.setenv("ALERT_COOLDOWN_SECONDS", "300")
+    tid = new_trip()["tripId"]
+    sim(tid, "delay", addMinutes=60)
+    sim(tid, "delay", addMinutes=-33)
+    assert app.trip_by_id(tid)["pendingAlert"]["state"] == "RED"
+    publish.side_effect = ClientError({"Error": {"Code": "InternalError"}}, "Publish")
+    result = app.simulator_handler(event({"tripId": tid, "addMinutes": -27}, "delay"), None)
+    assert result["statusCode"] == 503
+    failed = app.trip_by_id(tid)
+    assert failed["lastAlertState"] == "RED" and failed["pendingAlert"]["state"] == "CLEAR"
+    publish.side_effect = None
+    app.poller({}, None)
+    app.evaluate(tid)
+    messages = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]
+    assert [m["state"] for m in messages] == ["RED", "CLEAR", "CLEAR"]
+    assert messages[1]["eventId"] == messages[2]["eventId"]
+
+
+def test_no_recovery_for_a_warning_that_never_published(publish, clock):
+    tid = new_trip()["tripId"]
+    publish.side_effect = ClientError({"Error": {"Code": "InternalError"}}, "Publish")
+    app.simulator_handler(event({"tripId": tid, "addMinutes": 27}, "delay"), None)
+    publish.side_effect = None
+    sim(tid, "delay", addMinutes=-27)
+    assert publish.call_count == 1
+    assert "pendingAlert" not in app.trip_by_id(tid)
+
+
+def test_unapproved_recipient_gets_screen_only_trip_without_confirmation(resources, monkeypatch):
+    sns, topic = resources
+    monkeypatch.delenv("ALERT_EMAIL_HASHES")
+    trip = new_trip(email="unapproved@example.org")
+    assert trip["emailStatus"] == "unavailable"
+    assert not sns.list_subscriptions_by_topic(TopicArn=topic)["Subscriptions"]
+    assert "unapproved" not in app.encode(app.trip_by_id(trip["tripId"]))
+
+
+def test_pending_subscription_accepts_more_trips_and_links_after_confirmation(resources, clock, monkeypatch):
+    sns, topic = resources
+    email = "rider@example.org"
+    real_client = app.boto3.client
+    monkeypatch.setattr(app.boto3, "client", lambda service: sns if service == "sns" else real_client(service))
+    subscribe = Mock(wraps=sns.subscribe)
+    monkeypatch.setattr(sns, "subscribe", subscribe)
+    first = new_trip(email=email)
+    assert first["emailStatus"] == "pending"
+    with monkeypatch.context() as ctx:
+        paginator = Mock()
+        paginator.paginate.return_value = [{"Subscriptions": [
+            {"Protocol": "email", "Endpoint": email, "SubscriptionArn": "PendingConfirmation"}
+        ]}]
+        ctx.setattr(sns, "get_paginator", Mock(return_value=paginator))
+        second = new_trip(email=email)
+        assert second["emailStatus"] == "pending"
+        assert app.poller({}, None)["processed"] == 2
+        assert "pendingEmailDigest" not in second and email not in app.encode(second)
+    clock[0] += 60
+    assert app.poller({}, None)["processed"] == 2
+    assert subscribe.call_count == 1
+    arn = sns.list_subscriptions_by_topic(TopicArn=topic)["Subscriptions"][0]["SubscriptionArn"]
+    policy = json.loads(sns.get_subscription_attributes(SubscriptionArn=arn)["Attributes"]["FilterPolicy"])
+    assert set(policy["tripId"]) == {first["tripId"], second["tripId"]}
+    for trip in (first, second):
+        stored = app.trip_by_id(trip["tripId"])
+        assert stored["emailStatus"] == "subscribed" and "pendingEmailDigest" not in stored
+
+
+def test_sharded_queries_include_legacy_and_paginate_independently(resources, clock, monkeypatch):
+    table = app.table("TRIPS_TABLE")
+    ids = [new_trip()["tripId"] for _ in range(4)]
+    for tid, mode in zip(ids, ["simulated", "simulated#0", "simulated#0", "simulated#7"]):
+        item = app.trip_by_id(tid)
+        assert item["mode"] == app.poll_key(tid)
+        assert app.view(item)["mode"] == "simulated"
+        table.put_item(Item={**item, "mode": mode})
+    original = table.query
+    query = Mock(side_effect=lambda **kwargs: original(Limit=1, **kwargs))
+    monkeypatch.setattr(table, "query", query)
+    factory = app.table
+    monkeypatch.setattr(app, "table", lambda name: table if name == "TRIPS_TABLE" else factory(name))
+    assert app.poller({}, None) == {"processed": 4}
+    assert query.call_count > app.POLL_SHARDS + 1
+    assert app.trip_by_id(ids[0])["mode"] == app.poll_key(ids[0])
+    assert app.poller({}, None) == {"processed": 0}

@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { ArrowRight, ChevronDown, ChevronUp, Clock3, Pencil, Radio, Route, TrainFront } from 'lucide-react'
-import type { RiskState, TripState } from '../api/contract'
+import { customRoute, type RiskState, type TripState } from '../api/contract'
 import { initial, stop } from '../api/watch'
 import { plannerSeed } from '../api/service'
 import { LocalControls } from './LocalControls'
@@ -137,24 +137,29 @@ function Monitor({ trip, plan, network }: { trip: TripState; plan: Plan; network
 
 function ApiJourney({ trip, network }: { trip?: TripState; network: Network }) {
   const refreshError = useJourney(s => s.refreshError)
+  const draft = useJourney(s => s.routeDraft)
+  const custom = customRoute(trip?.route)
   return <div className="j-body">
     {!trip && apiControls && <>
+      <p className="route-summary">Belagavi → Hubballi → Bengaluru</p>
+      <p className="hint">Only this demo route includes mapped trains and simulated later departures.</p>
       <Planner network={network} trip={plannerSeed}/>
-      <details className="custom-connection">
+      <details className="custom-connection" open={!!draft}>
         <summary>Create a connection between any stations</summary>
         <LocalControls network={network}/>
       </details>
     </>}
     {trip && <>
+      {custom && <p className="hint"><b>Illustrative risk only.</b> Distance is straight-line. The model assumes a six-minute average walk before rider adjustments. No timetable or later services are available.</p>}
       <Risk trip={trip}/>
       {trip.route && <p className="route-summary">{trip.route.originId} → {trip.route.interchangeId} → {trip.route.destinationId}</p>}
       <h4>{trip.interchange.station} · IST</h4>
       <p>{trip.leg1.train} arrives {time(trip.leg1.etaEpoch)} · {difference(trip.leg1.delayMin*60)}</p>
       <p>{trip.leg2.train} departs {time(trip.leg2.depEpoch)} · PL {trip.leg2.platform}</p>
       <p className="hint">Last report {time(trip.leg1.lastReportEpoch,true)}. {integration ? 'Local simulator.' : 'API trip.'}</p>
-      <h4>Next services · Simulated</h4>
-      {trip.nextServices.map(s => <p key={s.train+s.depEpoch}>{s.train} · {time(s.depEpoch)} · PL {s.platform}</p>)}
-      {!trip.nextServices.length && <p>No alternatives reported.</p>}
+      {!custom && <h4>Next services · Simulated</h4>}
+      {!custom && trip.nextServices.map(s => <p key={s.train+s.depEpoch}>{s.train} · {time(s.depEpoch)} · PL {s.platform}</p>)}
+      {!custom && !trip.nextServices.length && <p>No alternatives reported.</p>}
       {refreshError && <p role="alert">{refreshError}</p>}
       <button className="quiet" onClick={() => {
         stop()
