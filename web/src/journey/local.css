@@ -31,3 +31,5 @@
 .history {min-width:0}
 .planner fieldset {min-width:0}
 @media(max-width:760px){.api-notice{top:5px;font-size:11px}.api-notice .panel{padding:6px 10px}.app:has(.local-api) aside.journey{max-height:58%}}
+
+.assumed { display: block; width: fit-content; margin-top: 6px; padding: 4px 8px; border: 1px solid var(--accent); border-radius: 7px; color: var(--accent); }

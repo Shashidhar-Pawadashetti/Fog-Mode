@@ -1,5 +1,9 @@
 # Fog Mode web
 
+Use the simulated backend for AWS rehearsals. Leave `VITE_ENABLE_LIVE` unset. The [offline replay planner](../backend/README.md#offline-replay-windows-powershell) uses invented trains 90001–90003. Live and hybrid require a RailRadar key in backend SSM and spend provider quota. Neither needs a browser key.
+
+When the inbound report is usable and the onward train has no report yet, **Assumed on schedule** means the model uses zero onward delay. A cancellation or diversion prevents an estimate. Live alternatives show the IST boarding date and can extend through the following day. Check the last date searched and verify scheduled or unknown platforms at the station.
+
 The default demo uses AWS. Start the [loopback signing proxy](../backend/README.md) with a demo profile and the deployed API stage URL. Run these commands in `web` with Node 22.12+ and npm.
 
 ```sh

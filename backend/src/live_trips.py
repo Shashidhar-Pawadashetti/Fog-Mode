@@ -1,9 +1,10 @@
 """Real-train trip planning and projection; the simulator remains independent."""
-from datetime import datetime
+from datetime import date, timedelta
 import os
+from time import monotonic
 
 from railradar import (
-    FeedUnavailable, IST, between_options, configured_feed, journey_date,
+    FeedUnavailable, OnwardDisruption, between_options, configured_feed, journey_date,
     map_live, onward_delay, poll_interval, schedule_leg, station_code,
 )
 
@@ -36,19 +37,51 @@ def select_leg(feed, origin, destination, request):
     match = [item for item in choices if item["train"] == train and item["journeyDate"] == source_date]
     if len(match) != 1:
         raise ValueError("Choose a train from the dated train search")
-    leg = schedule_leg(feed.schedule(train), train, source_date, origin, destination)
-    if (leg["scheduledDepartureEpoch"] != match[0]["scheduledDepartureEpoch"]
-            or leg["scheduledArrivalEpoch"] != match[0]["scheduledArrivalEpoch"]):
+    return verified_schedule(feed, origin, destination, match[0]), choices
+
+
+def verified_schedule(feed, origin, destination, choice):
+    train = choice["train"]
+    leg = schedule_leg(feed.schedule(train), train, choice["journeyDate"], origin, destination)
+    if any(leg[key] != choice[key] for key in ("scheduledDepartureEpoch", "scheduledArrivalEpoch")):
         raise ValueError("Provider schedule changed; search again")
-    return leg, choices
+    return leg
 
 
 def plan(feed, route, data):
-    first, _ = select_leg(feed, route["originId"], route["interchangeId"], data["leg1"])
-    second, options = select_leg(feed, route["interchangeId"], route["destinationId"], data["leg2"])
-    # No fabricated departures or platforms. Same boarding-date alternatives only.
-    later = [{"train": item["train"], "depEpoch": item["scheduledDepartureEpoch"], "platform": "unknown"}
-             for item in options if item["scheduledDepartureEpoch"] > second["scheduledDepartureEpoch"]]
+    # Leave time in the API request for saving the trip, even on provider retries.
+    deadline = monotonic() + 15
+    start, end = route["interchangeId"], route["destinationId"]
+    first, _ = select_leg(feed, route["originId"], start, data["leg1"])
+    second, options = select_leg(feed, start, end, data["leg2"])
+    day = date.fromisoformat(data["leg2"]["boardingDate"])
+    second["alternativesThrough"] = day.isoformat()
+    # All optional lookups use the shared quota/cache, once at trip creation.
+    # Replay only has synthetic services on its fixture dates.
+    live = data.get("mode") in {"live", "hybrid"}
+    if live and monotonic() < deadline:
+        tomorrow = (day + timedelta(days=1)).isoformat()
+        try:
+            options += search(feed, {"from": start, "to": end, "date": tomorrow})
+            second["alternativesThrough"] = tomorrow
+        except FeedUnavailable:
+            pass  # Keep the selected day's services and report the shorter window.
+
+    later = []
+    seen = set()
+    for item in options:
+        departure = item["scheduledDepartureEpoch"]
+        key = (item["train"], departure)
+        if departure <= second["scheduledDepartureEpoch"] or key in seen:
+            continue
+        seen.add(key)
+        platform = "unknown"
+        if live and len(later) < 2 and monotonic() < deadline:
+            try:
+                platform = verified_schedule(feed, start, end, item)["platform"]
+            except (FeedUnavailable, ValueError, TypeError, KeyError, AttributeError):
+                pass  # Never guess a platform when the timetable cannot be verified.
+        later.append({"train": item["train"], "depEpoch": departure, "platform": platform})
     return first, second, later
 
 
@@ -63,13 +96,21 @@ def project(feed, trip, t):
     except FeedUnavailable:
         return {"source": "live", "reportAvailable": False, "riskAvailable": False,
                 "feedStatus": "inbound_unavailable"}
-    inbound.update(reportAvailable=True, riskAvailable=False, feedStatus="onward_unavailable")
+    inbound.update(reportAvailable=True, riskAvailable=False)
     try:
         delay, timestamp = onward_delay(feed.live(second["train"], second["journeyDate"], interval), second, t)
-    except FeedUnavailable:
+        reason = "not_started" if timestamp is None else None
+    except OnwardDisruption as exc:
+        inbound["feedStatus"] = "onward_" + str(exc)
         return inbound
+    except FeedUnavailable:
+        # A validated timetable is still usable without a matching report.
+        # Never manufacture an observation timestamp or an inbound delay.
+        delay, timestamp, reason = 0, None, "no_report"
     inbound.update(onwardDelayMin=delay, onwardReportEpoch=timestamp,
-                   riskAvailable=True, feedStatus="available")
+                   riskAvailable=True, feedStatus="onward_assumed" if reason else "available")
+    if reason:
+        inbound["onwardAssumption"] = reason
     if trip["mode"].partition("#")[0] == "hybrid":
         overlay = int(trip.get("simDelayMin", 0))
         inbound["reportedDelayMin"] += overlay

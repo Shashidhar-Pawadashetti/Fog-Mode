@@ -2,7 +2,7 @@
 
 Fog Mode estimates connection risk at a selected Indian railway interchange with **simulated reports**. The end-to-end demo is **Belagavi (BGM) → Hubballi (UBL) → KSR Bengaluru (SBC)**. The AWS demo uses EventBridge Scheduler, Lambda, DynamoDB and SNS. Only this exact corridor has mapped track, seeded station transfer data and synthetic later services L3, L4 and L5 at +35, +70 and +120 minutes from the rider's planned L2 departure. The probabilities, walking times and intermediate stop distances are illustrative, not calibrated forecasts. Confirm actual travel options with station staff or official announcements.
 
-No RailRadar key is needed. The root `FEED_MODE` example is a placeholder. Changing it has no effect.
+Use simulated mode for AWS rehearsals. Simulated trips and local synthetic replay need no provider key. Live and hybrid trips both require a RailRadar key in SSM. The SAM parameter `FeedMode` sets Lambda's `FEED_MODE`. SAM does not load the root `.env` file.
 
 ## Local checks
 
@@ -61,7 +61,7 @@ aws sso login --profile "$DEPLOY_PROFILE"
 # Preserve the full approved list on updates; empty disables NEW confirmations.
 sam deploy --stack-name fog-mode-dev --region "$AWS_DEFAULT_REGION" \
   --profile "$DEPLOY_PROFILE" --resolve-s3 --capabilities CAPABILITY_IAM \
-  --parameter-overrides SchedulerState=ENABLED DemoOperatorArn="$DEMO_OPERATOR_ARN" \
+  --parameter-overrides SchedulerState=ENABLED FeedMode=simulated DemoOperatorArn="$DEMO_OPERATOR_ARN" \
     AlertEmailHashes="${ALERT_EMAIL_HASHES:-}" \
   --no-fail-on-empty-changeset
 stack_output() {
@@ -109,11 +109,9 @@ The signing proxy is for one trusted local operator. Public use needs per-user a
 Unsubscribe test addresses and remove the stack after the event when monitoring is no longer needed. Keep local credentials, generated builds and previous archives private. From the repository root, use `python backend/scripts/package_source.py` for a fresh source ZIP after staging any new source files. It includes working copies of tracked files only and excludes environments, caches, builds and local secrets. Never redistribute the original ZIP.
 
 
-## RailRadar integration (feature/live-data)
+## RailRadar integration
 
-**Default:** simulated. This feature branch does not require an AWS deployment or a provider
-key for development. No real API response has been collected yet. All committed RailRadar-shaped
-fixtures are explicitly synthetic.
+Rehearse in simulated mode or use the synthetic local planner below. All committed RailRadar fixtures are invented. Real provider responses still need validation.
 
 ### Offline replay (Windows PowerShell)
 
@@ -140,21 +138,31 @@ for a fresh run. 90003 is a synthetic alternative. No external API, AWS or email
 Stop the local server with Ctrl+C. Run `backend\.venv\Scripts\python.exe web\scripts\smoke-replay.py`
 from the root to verify the HTTP flow on an isolated loopback port.
 
-### Live configuration (future deployment, not performed here)
+### Optional RailRadar configuration
 
 - Set template `FeedMode=live` (or `hybrid` for explicitly labelled what-if trips).
   Keep `simulated` for the safe baseline. The local-only replay mode is not a cloud template value.
 - Rotate any previously exposed RailRadar key. Put the replacement in the configured
   `RailRadarKeyParameter` SSM **SecureString** (default /fog-mode/railradar/api-key).
   Never put a key in Git, frontend variables or Lambda environment values.
-  Configure `RailRadarBillingPeriod` to one stable ID per confirmed provider billing period,
-  not a daily/monthly rolling calendar reset. Do not change it to bypass the budget.
-- Official developer docs: https://railradar.in/docs and https://railradar.in/terms.
-  The currently documented free tier was 500 requests per billing month and 30/min, not
-  300/day. Verify current terms, attribution and demo eligibility before enabling real calls.
-  Local conservative defaults are 450 per billing period, 100/day and 20/min; every
-  request attempt (including retry) reserves conditional DynamoDB counters. A failed
-  reservation can conservatively consume an earlier counter slot.
+  The simulated stack denies the feed functions permission to read this parameter.
+- Keep `RailRadarBillingPeriod` (default `2026-12`) stable until the provider confirms
+  a billing reset. Then set a new unique ID for that period. Changing this ID creates a
+  fresh counter. It does not reset provider usage. Check your actual remaining allowance
+  in the dashboard, especially if another application uses the account.
+- The [RailRadar Free plan](https://railradar.in/docs/rate-limits) lists 500 requests per
+  billing month and 30 per minute. It lists no daily allowance. Check the
+  [provider terms](https://railradar.in/terms) before enabling real calls.
+
+| SAM parameter | Lambda variable | Default | Scope |
+| --- | --- | ---: | --- |
+| `RailRadarMonthlyLimit` | `RAILRADAR_MONTHLY_LIMIT` | 500 | Shared billing period |
+| `RailRadarDailyLimit` | `RAILRADAR_DAILY_LIMIT` | 500 | Optional UTC-day cap, limited by the monthly budget |
+| `RailRadarMinuteLimit` | `RAILRADAR_MINUTE_LIMIT` | 30 | Shared minute |
+
+- Each request attempt, including retries, reserves DynamoDB counters. A rejected
+  attempt can consume an earlier counter slot. If a run uses 30–40 requests, it consumes
+  6–8% of the Free monthly budget. Both legs, planner searches and retries can push it higher.
 - Shared cache keys: train + source journey date for live data, train number for schedules (24h),
   and route + boarding date for search (6h). A conditional refresh lease limits duplicate calls.
   Polling begins 90 minutes before scheduled interchange arrival, every 5 minutes, and every
@@ -162,11 +170,23 @@ from the root to verify the HTTP flow on an isolated loopback port.
   persisted circuit breaker and provider monthly-exhaustion flag protect the budget.
 - The planner searches both legs using boarding dates, then verifies each selection against its
   timetable. The provider's source journey date can differ from the boarding date.
-  Real alternatives currently come from the selected onward **boarding date** only; platform
-  is unknown unless obtained from a verified schedule. No booking/seat availability is claimed.
-- Real risk is unavailable until usable inbound and onward reports exist. A failed request
-  retains the prior raw report and its original timestamp; missing/cancelled reports expose
-  null delay and null miss probability, never zero as a fabricated observation.
+  Live and hybrid planning also try the **following boarding date**. The response
+  shows the last date searched in `alternativesThrough` (IST). A failed lookup keeps
+  the original date's results. The first two later trains get a scheduled platform only
+  when the verified [timetable](https://railradar.in/docs/get-train-details) matches
+  the chosen route and times. All other platforms stay `unknown`. Confirm at the station.
+  These optional lookups add at most one [dated search](https://railradar.in/docs/trains-between-stations)
+  and two timetable lookups at creation, plus any retries. The planner stops starting
+  optional lookups after 15 seconds. Polls reuse the stored results.
+- A usable inbound report is required. A failed provider request preserves cached observations
+  and their original age. If the onward service has yet to start or has no usable report,
+  the model uses its verified timetable with `leg2.delayMin=0`, `departureAssumed=true`,
+  `departureIsEstimate=false` and `assumptionReason=not_started` or `no_report`.
+  There is no synthetic report timestamp. The inbound age determines staleness.
+  A real onward departure estimate replaces the assumption and its timestamp contributes
+  to staleness. A cancelled or diverted service (including a skipped required stop)
+  disables the estimate with `pMiss=null` and `feedStatus=onward_cancelled` or `onward_diverted`.
+  Live alerts disclose the assumption. Hybrid displays risk without sending email.
   Risk is still an uncalibrated model using assumed walking times outside the demo interchange.
   The demo corridor projects known inbound distances onto existing map geometry;
   nationwide tracks are not validated and no onward GPS is invented.

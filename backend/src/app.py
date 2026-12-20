@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import time
 import uuid
+from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
 from boto3.dynamodb.conditions import Key
@@ -15,7 +16,7 @@ import boto3
 from botocore.exceptions import ClientError
 from risk import assess, transition, walking_p80, PROFILES, ORDER
 from seed_data import INBOUND_STOPS_KM, STATIONS, SERVICES
-from railradar import FeedUnavailable
+from railradar import FeedUnavailable, IST
 import live_trips
 from simulated_feed import SimulatedFeed
 
@@ -346,10 +347,12 @@ def live_view(trip, station, feed, t):
     onward_stamp = feed.get("onwardReportEpoch")
     oldest = min(stamp, int(onward_stamp)) if stamp is not None and onward_stamp is not None else stamp
     onward = feed.get("onwardDelayMin")
+    assumption = feed.get("onwardAssumption")
     return {"tripId": trip["tripId"], "state": trip["state"],
             "pMiss": float(trip["pMiss"]) if available else None,
             "source": "simulated" if trip["mode"].partition("#")[0] == "replay" else "live", "riskAvailable": available, "reportAvailable": reported,
             "feedStatus": feed.get("feedStatus", "waiting_for_poll_window"),
+            "alternativesThrough": trip["leg2"].get("alternativesThrough"),
             "dataAgeMin": round(max(0, t - oldest) / 60, 2) if oldest is not None else None,
             "dataStale": oldest is None or t - oldest >= STALE_AFTER_SECONDS,
             "mode": trip["mode"].partition("#")[0], "route": route_for(trip),
@@ -362,7 +365,9 @@ def live_view(trip, station, feed, t):
                      "overlayDelayMin": feed.get("overlayDelayMin", 0)},
             "leg2": {"train": trip["leg2"]["train"],
                      "depEpoch": int(trip["leg2"]["scheduledDepartureEpoch"]) + int(onward or 0) * 60,
-                     "departureIsEstimate": onward is not None, "platform": trip["leg2"]["platform"],
+                     "delayMin": onward, "departureAssumed": bool(assumption),
+                     "departureIsEstimate": onward is not None and not assumption,
+                     "assumptionReason": assumption, "platform": trip["leg2"]["platform"],
                      "positionKm": None}, "nextServices": trip.get("nextServices", []) if available else []}
 
 
@@ -415,7 +420,9 @@ def evaluate(trip_id, t=None):
         return view(trip, t)
     if not feed:
         raise ValueError("No feed report")
-    stamp = min(int(feed["lastReportEpoch"]), int(feed["onwardReportEpoch"])) if real else int(feed["lastReportEpoch"])
+    stamp = int(feed["lastReportEpoch"])
+    if real and feed.get("onwardReportEpoch") is not None:
+        stamp = min(stamp, int(feed["onwardReportEpoch"]))
     age = max(0, (t - stamp) / 60)
     arrival = int(feed["etaEpoch"])
     if real:
@@ -477,6 +484,12 @@ def evaluate(trip_id, t=None):
                         else f"Connection risk decreased from {last_state} to AMBER. Remain prepared. ")
             else:
                 text = "Connection risk changed. "
+            if result["leg2"].get("departureAssumed"):
+                text += "The onward train is assumed on schedule. Its departure time is unconfirmed. "
+            if result["mode"] == "live" and result["nextServices"]:
+                text += "Scheduled alternatives (IST): " + ", ".join(
+                    f'{s["train"]} on {datetime.fromtimestamp(int(s["depEpoch"]), IST):%Y-%m-%d %H:%M} '
+                    f'(platform {s["platform"]})' for s in result["nextServices"]) + ". "
             if result["dataStale"]:
                 text += "The last report is stale. The estimate is uncertain. "
             message = {"eventId": alert["eventId"], "previousState": last_state, **result,

@@ -12,9 +12,9 @@ Our solution has three parts:
 
 1. A **risk engine** on AWS (EventBridge, Lambda, DynamoDB, SNS) that estimates the probability of missing the connection and alerts with hysteresis.
 2. A **live map** (MapLibre) in the style of RailRadar that shows trains, tracks, stations, data freshness and the connection risk.
-3. A **simulator** so the demo is reliable, with real data feeds as a stretch goal.
+3. A **simulator** for rehearsals and an optional RailRadar adapter for live or hybrid trips.
 
-**Demo pitch.** A delayed train is only half the story. A rider with luggage may need extra time to cross Hubballi, and an old report makes a tight connection harder to judge. Fog Mode shows when to prepare, when to switch and when risk recovers. Our end-to-end hackathon demo is **Belagavi (BGM) → Hubballi (UBL) → KSR Bengaluru (SBC)**. EventBridge schedules checks, Lambda estimates connection risk, DynamoDB stores the trip and SNS emails approved, confirmed riders on risk changes. This corridor uses mapped railway geometry and illustrative train reports, transfer times and later departures. Nationwide station search works, but other routes use straight-line great-circle distance, a generic six-minute average walk and placeholder risk estimates; they have no verified timetable or next-service recommendations. We do not claim live train tracking or calibrated probabilities. The next step is licensed timetable and live-report integration.
+**Demo pitch.** A delayed train is only half the story. A rider with luggage may need extra time to cross Hubballi, and an old report makes a tight connection harder to judge. Fog Mode shows when to prepare, when to switch and when risk recovers. Our end-to-end hackathon demo is **Belagavi (BGM) → Hubballi (UBL) → KSR Bengaluru (SBC)**. EventBridge schedules checks, Lambda estimates connection risk, DynamoDB stores the trip and SNS emails approved, confirmed riders on risk changes. This corridor uses mapped railway geometry and illustrative train reports, transfer times and later departures. Other simulated routes use nationwide station search, straight-line distance, a six-minute average walk and illustrative risk. They have no verified timetables or later services. The optional RailRadar adapter still needs field validation. With a usable inbound report, it flags an unreported onward departure as **assumed on schedule**. Cancellation or diversion stops the estimate. Live alternatives can include the following day. Confirm scheduled or unknown platforms at the station.
 
 ## 2. Problem Statement
 
@@ -335,7 +335,7 @@ Simulator endpoints used by the demo console: `POST /sim/delay` (tripId, addMinu
 
 ## 10. Demo Plan
 
-1. Use cloud mode. Show the AWS source badge and explain that train reports are simulated. The `FEED_MODE` setting in `.env` is reserved for future work and currently has no effect.
+1. Show the AWS badge with `FeedMode=simulated`. Rehearse without a provider key. Local synthetic replay uses invented trains 90001, 90002 and 90003. Live and hybrid require a RailRadar key in SSM and spend quota.
 2. Use Belagavi (BGM) → Hubballi (UBL) → KSR Bengaluru (SBC), normal profile, arrival in 10 minutes and a 20-minute transfer. Preapprove the demo email and confirm SNS ahead of the demo. Allow time for subscription filters to propagate.
 3. Reset to restart the clock. Add 12 minutes once. The first reading stays Clear. A scheduled reading at least a minute later confirms Amber.
 4. Show the Amazon SNS email with the estimated risk, report age and suggested departures.

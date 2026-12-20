@@ -101,7 +101,9 @@ Implemented in [`backend/src/risk.py`](backend/src/risk.py):
 - **AWS SAM CLI** + AWS account (only for cloud deployment)
 - A WebGL 2–capable browser (Chrome recommended for browser checks)
 
-> Note: The root [`.env.example`](.env.example) `FEED_MODE=simulated` variable is documentation only and currently has no runtime effect.
+> Rehearse with SAM `FeedMode=simulated` or [local synthetic replay](backend/README.md#offline-replay-windows-powershell). Both work without a provider key. Replay uses invented trains 90001–90003. Live and hybrid require a RailRadar SSM SecureString and consume quota. SAM sets the Lambda variables shown in [`.env.example`](.env.example) from stack parameters. It does not read the root `.env` file.
+>
+> With a usable inbound report, an unstarted or unreported onward train uses its scheduled departure, visibly labelled **Assumed on schedule**. A cancellation or diversion blocks the risk estimate. Live alternatives can include the next day. Check the displayed date and confirm scheduled platforms at the station. See [feed configuration and quotas](backend/README.md#optional-railradar-configuration).
 
 ### Option 1: Offline Mock Demo (No AWS Required)
 
@@ -150,7 +152,7 @@ Open `http://127.0.0.1:5174/`. Try creating the default trip, clicking **+12 min
    sam build
    sam deploy --stack-name fog-mode-dev --region ap-south-1 \
      --profile "$DEPLOY_PROFILE" --resolve-s3 --capabilities CAPABILITY_IAM \
-     --parameter-overrides SchedulerState=ENABLED DemoOperatorArn="$DEMO_OPERATOR_ARN" \
+     --parameter-overrides SchedulerState=ENABLED FeedMode=simulated DemoOperatorArn="$DEMO_OPERATOR_ARN" \
      --no-fail-on-empty-changeset
    ```
 
@@ -256,7 +258,7 @@ Demo recordings are available in [`web/recordings/Fog-Mode-Backup.mp4`](web/reco
 │   ├── package.json
 │   └── README.md            # Detailed frontend, data & simulation guide
 ├── .github/workflows/       # CI pipelines for backend and web
-├── .env.example             # Documentation-only FEED_MODE placeholder
+├── .env.example             # Feed settings and RailRadar budget examples
 └── Fog Mode Hackathon Project Document.md
 ```
 

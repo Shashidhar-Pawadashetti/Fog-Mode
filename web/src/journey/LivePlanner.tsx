@@ -78,7 +78,7 @@ export function LivePlanner({network}: {network: Network}) {
           <option value="normal">Normal</option><option value="luggage">Luggage</option><option value="step-free">Step-free</option>
         </select></label>
         {mode==='live' && <label>Approved email (optional)<input type="email" value={email} onChange={e=>setEmail(e.target.value)}/></label>}
-        <p className="hint">{integration ? 'Synthetic fixture trains 90001–90003, not real railway services. Playback is accelerated; no provider calls or email.' : 'Timetable, live reports and delays: RailRadar. Independent of Indian Railways. Walking assumptions are not surveyed nationwide. What-if uses simulated added delay and sends no emails.'}</p>
+        <p className="hint">{integration ? 'Trains 90001–90003, times and delays are invented. Synthetic replay makes no provider calls and sends no email.' : 'RailRadar supplies timetables and train reports. Independent of Indian Railways. Walking assumptions are not surveyed nationwide. What-if uses simulated added delay and sends no emails.'}</p>
         <button className="primary" type="submit" disabled={!valid || busy}>Start monitoring</button>
         {busy && <p role="status">Loading train data…</p>}
         {error && <p role="alert">{error}</p>}

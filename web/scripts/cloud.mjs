@@ -16,6 +16,7 @@ try {
     const requests = []
     let selected
     let state = 'CLEAR'
+    let scenario = {}
     await page.route('**/api/**', async route => {
       const request = route.request()
       const path = new URL(request.url()).pathname
@@ -30,7 +31,7 @@ try {
           emailStatus: selected?.interchangeId === 'HWH' ? 'unavailable' : 'pending',
           ...(selected?.interchangeId === 'HWH' && {
             interchange: { station: 'Howrah Junction', distanceKm: 1300 }, nextServices: [],
-          }), tripId: 'created-trip', dataAgeMin: stale ? 5 : 0, dataStale: stale },
+          }), tripId: 'created-trip', dataAgeMin: stale ? 5 : 0, dataStale: stale, ...scenario },
       })
     })
     await page.goto(server.resolvedUrls.local[0], { waitUntil: 'domcontentloaded' })
@@ -54,6 +55,34 @@ try {
     state = 'CLEAR'
     await refresh.click()
     await page.getByText('Connection risk recovered').waitFor()
+    await page.getByLabel('Dismiss alert').click()
+    // Exercise provider-shaped responses with the local stub, including a disruption.
+    state = 'RED'
+    scenario = {
+      mode: 'live', source: 'live', pMiss: 0.98, riskAvailable: true, reportAvailable: true,
+      feedStatus: 'onward_assumed',
+      leg1: { ...snapshot.leg1, delayMin: 40 },
+      leg2: { ...snapshot.leg2, platform: 'unknown', departureIsEstimate: false,
+        departureAssumed: true, delayMin: 0, assumptionReason: 'not_started' },
+      alternativesThrough: '2026-12-21',
+      nextServices: [{ ...snapshot.nextServices[0], platform: 'unknown' },
+        { train: '12348', depEpoch: Date.parse('2026-12-21T00:20:00+05:30')/1000, platform: '6' }],
+    }
+    await refresh.click()
+    await page.getByText('Assumed on schedule · 0 min delay').waitFor()
+    await page.getByText(/Searched through 2026-12-21 IST/).waitFor()
+    await page.getByText(/12348 · 2026-12-21 00:20 · PL 6/).waitFor()
+    await page.getByText(/Platform unknown/).waitFor()
+    await page.getByText('Onward departure assumed on schedule').waitFor()
+    const readSnapshot = page.getByRole('button', { name: 'Refresh snapshot' })
+    scenario = { ...scenario, feedStatus: 'onward_cancelled', riskAvailable: false,
+      pMiss: null, leg2: snapshot.leg2, nextServices: [] }
+    await readSnapshot.click()
+    await page.getByText(/The onward service is cancelled/).waitFor()
+    assert.equal(await page.locator('.assumed, .api-notice [data-risk]').count(), 0)
+    state = 'CLEAR'
+    scenario = {}
+    await readSnapshot.click()
     await page.getByLabel('Dismiss alert').click()
     const pick = async (name, query) => {
       const field = page.getByRole('combobox', { name, exact: true })

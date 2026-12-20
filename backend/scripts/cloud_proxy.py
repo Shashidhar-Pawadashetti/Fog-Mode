@@ -49,7 +49,7 @@ def api_request(session, base, region, method, path, payload=None):
         raise ValueError("Route not allowed")
     request = signed_request(session, base + path, region, method, payload)
     # Botocore transport does not follow redirects.
-    client = URLLib3Session(timeout=10)
+    client = URLLib3Session(timeout=28 if path == "/create-trip" else 10)
     try:
         resp = client.send(request)
         return resp.status_code, resp.content, resp.headers.get("content-type", "application/json")

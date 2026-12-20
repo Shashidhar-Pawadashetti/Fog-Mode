@@ -23,7 +23,11 @@ MAX_PAYLOAD = 300_000
 
 
 class FeedUnavailable(Exception):
-    """No trustworthy report is available; never substitute a zero delay."""
+    """No trustworthy report is available. A schedule is never an observation."""
+
+
+class OnwardDisruption(FeedUnavailable):
+    """The selected onward journey cannot serve the planned connection."""
 
 
 class RateLimited(FeedUnavailable):
@@ -112,7 +116,9 @@ def schedule_leg(payload, train, source_date, origin, destination):
 def between_options(payload, boarding_date):
     """Search date is the boarding-station date, not always source date."""
     result = []
-    for item in payload.get("trains", []):
+    if not isinstance(payload, dict) or not isinstance(payload.get("trains"), list):
+        raise FeedUnavailable("Train search unavailable")
+    for item in payload["trains"]:
         try:
             train = train_number(str(item["train"]["number"]))
             a, b = item["from"], item["to"]
@@ -129,18 +135,42 @@ def between_options(payload, boarding_date):
     return sorted(result, key=lambda item: item["scheduledDepartureEpoch"])
 
 
+def report_status(item):
+    return re.sub(r"[\s_-]+", "", str(item.get("status") or "").lower())
+
+
+def disruption(payload, stops):
+    """An explicit disruption takes priority over a scheduled train status."""
+    statuses = {report_status(payload), *(report_status(stop) for stop in stops)}
+    exceptions = payload.get("exceptions")
+    for entry in exceptions if isinstance(exceptions, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        statuses.add(str(entry.get("type")).lower())
+        nested = entry.get("multipleExceptions")
+        if isinstance(nested, list):
+            statuses.update(str(e.get("type")).lower() for e in nested if isinstance(e, dict))
+    if statuses & {"cancelled", "canceled"}:
+        return "cancelled"
+    if statuses & {"diverted", "skipped"}:
+        return "diverted"
+    return None
+
+
+UNSTARTED = {"notstarted", "notyetstarted", "scheduled"}
+
+
 def map_live(payload, leg, t):
     """Map a single train's documented live fields, preserving the report age."""
     if str(payload.get("trainNumber")) != leg["train"] or payload.get("startDate") != leg["journeyDate"]:
         raise FeedUnavailable("Report belongs to another train journey")
-    status = str(payload.get("status") or "").lower().replace("-", "_").replace(" ", "_")
-    if status in {"cancelled", "canceled", "not_started", "notstarted", "not_yet_started", "scheduled"}:
-        raise FeedUnavailable(f"Train status: {status}")
+    if report_status(payload) in UNSTARTED:
+        raise FeedUnavailable("Inbound train has not started")
     route = payload.get("route") or []
     stop = next((s for s in route if s.get("sequence") == leg["destinationSequence"]), None)
     if stop is None:
         raise FeedUnavailable("Interchange stop missing")
-    if str(stop.get("status", "")).lower() in {"cancelled", "canceled", "skipped", "diverted"}:
+    if disruption(payload, [stop]):
         raise FeedUnavailable("Interchange stop unavailable")
     last = report_epoch(payload.get("lastUpdatedAt"))
     if last > t + 60:
@@ -168,21 +198,30 @@ def map_live(payload, leg, t):
 
 
 def onward_delay(payload, leg, t):
-    if str(payload.get("trainNumber")) != leg["train"] or payload.get("startDate") != leg["journeyDate"]:
+    """Return (minutes, observed_at). None as the timestamp means schedule only."""
+    if (not isinstance(payload, dict) or str(payload.get("trainNumber")) != leg["train"]
+            or payload.get("startDate") != leg["journeyDate"]):
         raise FeedUnavailable("Onward journey mismatch")
-    status = str(payload.get("status") or "").lower().replace("-", "_").replace(" ", "_")
-    if status in {"cancelled", "canceled", "not_started", "notstarted", "not_yet_started", "scheduled"}:
-        raise FeedUnavailable("Onward train status unavailable")
-    stop = next((s for s in payload.get("route", []) if s.get("sequence") == leg["originSequence"]), None)
-    if stop is None or str(stop.get("status", "")).lower() in {"cancelled", "canceled", "skipped", "diverted"}:
+    route = payload.get("route")
+    stops = [s for s in route if isinstance(s, dict)] if isinstance(route, list) else []
+    boarding = next((s for s in stops if s.get("sequence") == leg["originSequence"]), None)
+    relevant = (leg["originSequence"], leg["destinationSequence"])
+    reason = disruption(payload, (s for s in stops if s.get("sequence") in relevant))
+    if reason:
+        raise OnwardDisruption(reason)
+    if report_status(payload) in UNSTARTED:
+        return 0, None
+    if boarding is None:
         raise FeedUnavailable("Onward stop unavailable")
     last = report_epoch(payload.get("lastUpdatedAt"))
     if last > t + 60:
         raise FeedUnavailable("Onward timestamp is in the future")
-    delay = number(stop.get("delayDeparture"))
+    delay = number(boarding.get("delayDeparture"))
     if delay is None:
         delay = number(payload.get("delayMinutes"))
     if delay is None:
+        if report_status(boarding) in UNSTARTED:
+            return 0, None
         raise FeedUnavailable("Onward delay unavailable")
     return round(delay), last
 
@@ -202,13 +241,13 @@ class Quota:
     Sequential conditional increments can conservatively overcount a rejected
     attempt, but cannot undercount or exceed any configured outbound cap.
     """
-    def __init__(self, table, period, monthly=450, daily=100, minute=20):
+    def __init__(self, table, period, monthly=500, daily=500, minute=30):
         if not period or period == "unconfigured" or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", period):
             raise ValueError("Set a stable RailRadar billing period ID")
-        if not 1 <= monthly <= 500 or not 1 <= minute <= 30 or not 1 <= daily <= monthly:
+        if not 1 <= monthly <= 500 or not 1 <= minute <= 30 or not 1 <= daily <= 500:
             raise ValueError("RailRadar limits exceed the free plan")
         self.table, self.period = table, period
-        self.monthly, self.daily, self.minute = monthly, daily, minute
+        self.monthly, self.daily, self.minute = monthly, min(daily, monthly), minute
 
     def reserve(self, t):
         for key, cap, ttl in [
@@ -394,8 +433,8 @@ class RailRadarFeed:
 
 
 def configured_feed(table):
-    quota = Quota(table, os.environ.get("RAILRADAR_BILLING_PERIOD", ""),
-                  monthly=int(os.getenv("RAILRADAR_MONTHLY_LIMIT", "450")),
-                  daily=int(os.getenv("RAILRADAR_DAILY_LIMIT", "100")),
-                  minute=int(os.getenv("RAILRADAR_MINUTE_LIMIT", "20")))
+    quota = Quota(table, os.environ.get("RAILRADAR_BILLING_PERIOD", "2026-12"),
+                  monthly=int(os.getenv("RAILRADAR_MONTHLY_LIMIT", "500")),
+                  daily=int(os.getenv("RAILRADAR_DAILY_LIMIT", "500")),
+                  minute=int(os.getenv("RAILRADAR_MINUTE_LIMIT", "30")))
     return RailRadarFeed(table, quota, os.environ.get("RAILRADAR_KEY_PARAMETER", ""))

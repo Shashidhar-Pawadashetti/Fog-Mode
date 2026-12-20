@@ -24,6 +24,7 @@ export const tripSchema = z.object({
   riskAvailable: z.boolean().optional(),
   reportAvailable: z.boolean().optional(),
   feedStatus: z.string().optional(),
+  alternativesThrough: z.iso.date().nullable().optional(),
   dataAgeMin: z.number().nonnegative().nullable(),
   dataStale: z.boolean().optional(),
   mode: z.enum(['simulated', 'live', 'hybrid', 'replay']),
@@ -38,7 +39,13 @@ export const tripSchema = z.object({
     positionKm: km.nullable(),
     positionIsLive: z.boolean(),
   }),
-  leg2: service.extend({ positionKm: km.nullable(), departureIsEstimate: z.boolean().optional() }),
+  leg2: service.extend({
+    positionKm: km.nullable(),
+    delayMin: z.number().nullable().optional(),
+    departureIsEstimate: z.boolean().optional(),
+    departureAssumed: z.boolean().optional(),
+    assumptionReason: z.enum(['not_started', 'no_report']).nullable().optional(),
+  }),
   nextServices: z.array(service),
 })
 

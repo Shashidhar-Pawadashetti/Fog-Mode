@@ -6,9 +6,29 @@ risk estimates are illustrative. Other nationwide station combinations are a
 preview with straight-line distances, generic six-minute average walking times
 and no next-service recommendations.
 
+## Choose the rehearsal mode
+
+Use **`FeedMode=simulated`** on AWS. Leave `VITE_ENABLE_LIVE` unset for this rehearsal.
+The AWS badge identifies where the simulation runs. It does not mean that the train reports are live.
+For a second offline example, follow the [synthetic replay instructions](../backend/README.md#offline-replay-windows-powershell).
+Trains 90001, 90002 and 90003, their times and their delays are invented fixtures.
+
+**Do not rehearse in live or hybrid mode.** Both require a valid RailRadar key in an SSM
+SecureString and spend the same account quota. A 30–40 request run would use 6–8% of the
+500-request Free monthly allowance. Searches, retries and polling both legs can cost more.
+Confirm remaining usage and the actual reset date in the provider dashboard before any live use.
+Keep the billing ID `2026-12` unchanged until a confirmed reset.
+
+When describing the optional live feature, explain that a delayed inbound can trigger Red
+before the onward train starts. **Assumed on schedule** uses the scheduled departure with
+zero added minutes until there is a usable report. A cancellation or diversion blocks the estimate.
+Later trains can include the following day. Show the last date searched and the IST time.
+Verify scheduled platforms at the station. A missing or unverified platform appears as unknown.
+Hybrid adds simulated delay and never emails riders.
+
 ## A. Before deploying
 
-- [ ] Review and merge the cooldown fix; run pytest, web tests and the production build.
+- [ ] Run pytest, web tests and the production build.
 - [ ] Confirm AWS account, approved IAM/SSO deployment profile, region and stack name.
       The example below uses `project-dev`, `ap-south-1` and `fog-mode-dev`.
       Do not use a root-account access key.
@@ -21,7 +41,7 @@ and no next-service recommendations.
       hashes, credentials, SSO tokens or API keys.
 - [ ] Revoke/rotate the exposed RailRadar key with the provider if still active.
       Confirm the previous key is invalid, remove old ZIP copies and review usage.
-      The demo does not require a RailRadar key.
+      The simulated AWS rehearsal and local synthetic replay require no RailRadar key.
 - [ ] Install Python 3.12 for native SAM builds, or start Docker Desktop and use
       `sam build --use-container`. SAM's runtime is Python 3.12.
 
@@ -61,6 +81,7 @@ try {
 sam deploy --stack-name $stack --region $region --profile $deploy --resolve-s3 `
   --capabilities CAPABILITY_IAM --parameter-overrides `
   "SchedulerState=ENABLED" "AlertCooldownSeconds=300" `
+  "FeedMode=simulated" "RailRadarBillingPeriod=2026-12" `
   "DemoOperatorArn=$env:DEMO_OPERATOR_ARN" "AlertEmailHashes=$env:ALERT_EMAIL_HASHES" `
   --no-fail-on-empty-changeset
 # Continue only if deployment succeeded.

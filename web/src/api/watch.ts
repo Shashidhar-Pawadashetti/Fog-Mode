@@ -14,7 +14,11 @@ export interface Trace {
   previous?:TripState['state']
 }
 export function record(old:Trace,t:TripState,profile:RiderProfile,at=Date.now()):Trace {
-  if (t.pMiss === null || t.riskAvailable === false) return old
+  if (t.pMiss === null || t.riskAvailable === false) {
+    // Keep the last known level, without presenting stale advice during an
+    // outage. A new trip can already be Red on its first usable report.
+    return { ...old, notice: undefined, previous: old.previous ?? t.state }
+  }
   const rule = profiles[profile]
   const previous = old.previous
   return {

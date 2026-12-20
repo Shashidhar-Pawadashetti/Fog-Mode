@@ -1,5 +1,5 @@
 import { rank, useWatch } from '../api/watch'
-import { time } from './plan'
+import { isoDate, time } from './plan'
 export function Notice(){
   const t=useWatch(s=>s.trace.notice)
   const eased=t && rank[t.state] < rank[t.previousState]
@@ -10,8 +10,9 @@ export function Notice(){
       <strong>{t.state === 'CLEAR' ? 'Connection risk recovered' : eased ? 'Risk decreased' : 'Risk increased'}</strong>
       <div>{t.previousState} → {t.state} · {Math.round((t.pMiss ?? 0)*100)}% miss probability</div>
       <div>Report age at change · {t.dataAgeMin} min</div>
+      {t.leg2.departureAssumed && <strong>Onward departure assumed on schedule</strong>}
       {t.state !== 'CLEAR' && t.nextServices.length > 0 &&
-        <div>Next services · {t.nextServices.map(n=>n.train+' '+time(n.depEpoch)+' IST').join(', ')}</div>}
+        <div>Next services · {t.nextServices.map(n=>n.train+' '+isoDate(n.depEpoch)+' '+time(n.depEpoch)+' IST').join(', ')}</div>}
     </div>}
     {problem && <div className="panel">{problem}</div>}
   </div>

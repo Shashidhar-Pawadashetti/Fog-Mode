@@ -19,8 +19,8 @@ export function mockService(scenario: RiskState): TripService {
   }
 }
 
-export async function checkedFetch(url: string, init: RequestInit) {
-  const timeout = AbortSignal.timeout(10000)
+export async function checkedFetch(url: string, init: RequestInit, timeoutMs = 10000) {
+  const timeout = AbortSignal.timeout(timeoutMs)
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
   const response = await fetch(url, { ...init, signal })
   if (!response.ok) throw new Error(`Trip API returned HTTP ${response.status}`)

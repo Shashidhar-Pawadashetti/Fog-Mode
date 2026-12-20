@@ -13,9 +13,26 @@ Parameters:
     Description: Name of an existing SSM SecureString, never the API key itself.
   RailRadarBillingPeriod:
     Type: String
-    Default: unconfigured
+    Default: '2026-12'
     AllowedPattern: '^[A-Za-z0-9_-]{1,64}$'
     Description: Stable quota period identifier; change only after confirmed provider billing reset.
+  RailRadarMonthlyLimit:
+    Type: Number
+    Default: 500
+    MinValue: 1
+    MaxValue: 500
+    Description: Local request budget for the chosen provider billing period.
+  RailRadarDailyLimit:
+    Type: Number
+    Default: 500
+    MinValue: 1
+    MaxValue: 500
+    Description: Optional UTC-day cap. Defaults to the full monthly allowance and cannot exceed it.
+  RailRadarMinuteLimit:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    MaxValue: 30
   DemoOperatorArn:
     Type: String
     Default: ''
@@ -42,6 +59,7 @@ Parameters:
     AllowedValues: ['true', 'false']
     Description: Optionally reserve one Lambda slot in addition to the DynamoDB poller lock.
 Conditions:
+  UseRailRadar: !Not [!Equals [!Ref FeedMode, simulated]]
   CreateDemoRole: !Not [!Equals [!Ref DemoOperatorArn, '']]
   ReservePollerSlot: !Equals [!Ref ReservePollerConcurrency, 'true']
 Globals:
@@ -55,6 +73,9 @@ Globals:
         FEED_MODE: !Ref FeedMode
         RAILRADAR_KEY_PARAMETER: !Ref RailRadarKeyParameter
         RAILRADAR_BILLING_PERIOD: !Ref RailRadarBillingPeriod
+        RAILRADAR_MONTHLY_LIMIT: !Ref RailRadarMonthlyLimit
+        RAILRADAR_DAILY_LIMIT: !Ref RailRadarDailyLimit
+        RAILRADAR_MINUTE_LIMIT: !Ref RailRadarMinuteLimit
         TRIPS_TABLE: !Ref Trips
         FEED_TABLE: !Ref FeedCache
         STATIONS_TABLE: !Ref Stations
@@ -173,7 +194,7 @@ Resources:
       Handler: app.planner_handler
       Policies:
         - Statement:
-            - Effect: Allow
+            - Effect: !If [UseRailRadar, Allow, Deny]
               Action: ssm:GetParameter
               Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
         - DynamoDBCrudPolicy:
@@ -200,7 +221,7 @@ Resources:
           ALERT_TOPIC_ARN: !Ref Alerts
       Policies:
         - Statement:
-            - Effect: Allow
+            - Effect: !If [UseRailRadar, Allow, Deny]
               Action: ssm:GetParameter
               Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
         - Statement:
@@ -263,7 +284,7 @@ Resources:
       Handler: app.simulator_handler
       Policies:
         - Statement:
-            - Effect: Allow
+            - Effect: !If [UseRailRadar, Allow, Deny]
               Action: ssm:GetParameter
               Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
         - DynamoDBCrudPolicy:
@@ -295,7 +316,7 @@ Resources:
       Handler: app.poller
       Policies:
         - Statement:
-            - Effect: Allow
+            - Effect: !If [UseRailRadar, Allow, Deny]
               Action: ssm:GetParameter
               Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
         - Statement:

@@ -25,7 +25,17 @@ const headlines = {
   CLEAR: 'Connection looks safe', AMBER: 'Connection at risk', RED: 'High chance of missing connection',
 }
 export function Risk({ trip, compact=false }: { trip: TripState; compact?: boolean }) {
-  if (trip.pMiss === null || trip.riskAvailable === false) return <div className="risk" role="status"><strong>Risk estimate unavailable</strong><p>{trip.feedStatus === 'waiting_for_poll_window' ? 'Live polling begins 90 minutes before the interchange.' : 'Waiting for reliable inbound and onward reports. Check station announcements.'}</p></div>
+  if (trip.pMiss === null || trip.riskAvailable === false) {
+    const reasons: Record<string,string> = {
+      waiting_for_poll_window: 'Live polling begins 90 minutes before the interchange.',
+      onward_cancelled: 'The onward service is cancelled. Check other departures at the station.',
+      onward_diverted: 'The onward service is diverted or skips a required stop. Check station announcements.',
+      inbound_unavailable: 'Waiting for a usable inbound report. Check station announcements.',
+    }
+    return <div className="risk" role="status"><strong>Risk estimate unavailable</strong>
+      <p>{reasons[trip.feedStatus ?? ''] ?? 'Waiting for train information. Check station announcements.'}</p>
+    </div>
+  }
   const [status, advice] = guidance[trip.state]
   const simulated = isMock || trip.mode !== 'live'
   const stale = trip.dataStale ?? (trip.dataAgeMin ?? Infinity) >= staleMinutes
@@ -141,6 +151,7 @@ function ApiJourney({ trip, network }: { trip?: TripState; network: Network }) {
   const refreshError = useJourney(s => s.refreshError)
   const draft = useJourney(s => s.routeDraft)
   const custom = customRoute(trip?.route)
+  const providerMode = trip?.mode === 'live' || trip?.mode === 'hybrid'
   return <div className="j-body">
     {!trip && apiControls && <>
       {import.meta.env.VITE_ENABLE_LIVE === 'true' && <LivePlanner network={network}/>}
@@ -154,15 +165,28 @@ function ApiJourney({ trip, network }: { trip?: TripState; network: Network }) {
     </>}
     {trip && <>
       {custom && trip.mode === 'simulated' && <p className="hint"><b>Illustrative risk only.</b> Distance is straight-line. The model assumes a six-minute average walk before rider adjustments. No timetable or later services are available.</p>}
-      <p className="hint">{trip.mode === 'replay' ? 'Synthetic replay · Accelerated fixture, not actual train data or real times.' : trip.mode === 'live' ? 'Live data · Walking times are model assumptions. Demo-corridor inbound position is projected onto the local track; other routes show stations only.' : trip.mode === 'hybrid' ? 'What-if overlay · Real timetable and feed, simulated added delay. No email alerts.' : 'Simulated data'}</p>
+      <p className="hint">{trip.mode === 'replay' ? 'Synthetic replay · Invented trains, times and delays.' : trip.mode === 'live' ? 'Live data · Walking times are model assumptions. Demo-corridor inbound position is projected onto the local track; other routes show stations only.' : trip.mode === 'hybrid' ? 'What-if overlay · Real timetable and feed, simulated added delay. No email alerts.' : 'Simulated data'}</p>
       <Risk trip={trip}/>
       {trip.route && <p className="route-summary">{trip.route.originId} → {trip.route.interchangeId} → {trip.route.destinationId}</p>}
       <h4>{trip.interchange.station} · IST</h4>
       <p>{trip.leg1.train} arrives {trip.leg1.etaEpoch === null ? 'report unavailable' : time(trip.leg1.etaEpoch)}{trip.leg1.delayMin !== null && ' · ' + difference(trip.leg1.delayMin*60)}</p>
-      <p>{trip.leg2.train} departs {time(trip.leg2.depEpoch)} · PL {trip.leg2.platform}{trip.mode !== 'simulated' && (trip.leg2.departureIsEstimate ? ' · Updated estimate' : ' · Scheduled, live delay unavailable')}</p>
+      <p>{trip.leg2.train} · {time(trip.leg2.depEpoch)} · PL {trip.leg2.platform}
+        {trip.leg2.departureAssumed ? <strong className="assumed">Assumed on schedule · 0 min delay</strong>
+          : trip.mode !== 'simulated' && (trip.leg2.departureIsEstimate ? ' · Updated estimate' : ' · Scheduled time only')}
+      </p>
+      {trip.leg2.departureAssumed && <p className="hint" role="status">
+        {trip.leg2.assumptionReason === 'not_started' ? 'The onward train has not started.' : 'No usable onward report.'}
+        {' '}Risk uses the scheduled departure until a report arrives.
+      </p>}
       <p className="hint">Last report {trip.leg1.lastReportEpoch === null ? 'unavailable' : time(trip.leg1.lastReportEpoch,true)}. {integration ? 'Local simulator.' : 'API trip.'}</p>
       {(!custom || trip.mode !== 'simulated') && <h4>Next services · {trip.mode === 'replay' ? 'Synthetic replay' : trip.mode === 'simulated' ? 'Simulated' : 'Scheduled (confirm availability)'}</h4>}
-      {(!custom || trip.mode !== 'simulated') && trip.nextServices.map(s => <p key={s.train+s.depEpoch}>{s.train} · {time(s.depEpoch)} · PL {s.platform}</p>)}
+      {providerMode && <p className="hint">
+        {trip.alternativesThrough ? 'Searched through ' + trip.alternativesThrough + ' IST.' : 'Same boarding date only.'}
+        {' '}Platforms are scheduled when available. Confirm at the station.
+      </p>}
+      {(!custom || trip.mode !== 'simulated') && trip.nextServices.map(s => <p key={s.train+s.depEpoch}>
+        {s.train} · {providerMode && isoDate(s.depEpoch) + ' '}{time(s.depEpoch)} · {s.platform === 'unknown' ? 'Platform unknown' : 'PL ' + s.platform}
+      </p>)}
       {(!custom || trip.mode !== 'simulated') && !trip.nextServices.length && <p>No alternatives reported.</p>}
       {refreshError && <p role="alert">{refreshError}</p>}
       <button className="quiet" onClick={() => {

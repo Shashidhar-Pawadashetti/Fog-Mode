@@ -59,6 +59,6 @@ export async function createLiveTrip(mode: 'live'|'hybrid'|'replay', route: Trip
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({mode, ...route, riderProfile: profile, leg1: leg(first, firstDate),
       leg2: leg(second, secondDate), ...(mode === 'live' && email.trim() ? {email:email.trim()} : {})}),
-  })
+  }, 30000) // The planner verifies both schedules and searches for later departures.
   return tripSchema.parse(await response.json())
 }

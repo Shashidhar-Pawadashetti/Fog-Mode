@@ -43,3 +43,17 @@ it('grows uncertainty on the track, clears fresh readings and caps at the hub',(
   const path=spread({...sample,dataAgeMin:120},100,track)
   expect(path.features.at(-1)?.geometry.coordinates.at(-1)).toEqual(track.at(100))
 })
+
+it('shows an immediate Red warning when the first inbound report arrives before the onward train starts', () => {
+  const pending = tripSchema.parse({ ...t, mode: 'live', riskAvailable: false, pMiss: null })
+  const initial = record({ samples: [] }, pending, 'normal')
+  expect(initial.samples).toHaveLength(0)
+  const red = tripSchema.parse({ ...t, mode: 'live', riskAvailable: true, state: 'RED', pMiss: 1,
+    leg2: { ...t.leg2, departureAssumed: true, delayMin: 0, assumptionReason: 'not_started' } })
+  const alerted = record(initial, red, 'normal')
+  expect(alerted.notice?.state).toBe('RED')
+  expect(alerted.notice?.leg2).toMatchObject({ departureAssumed: true, delayMin: 0, assumptionReason: 'not_started' })
+  const outage = record(alerted, pending, 'normal')
+  expect(outage.notice).toBeUndefined()
+  expect(record(outage, red, 'normal').notice).toBeUndefined()
+})

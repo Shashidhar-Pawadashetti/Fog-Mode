@@ -6,7 +6,7 @@ import boto3
 import pytest
 from moto import mock_aws
 import app
-from railradar import (FeedUnavailable, ProviderError, Quota, RailRadarFeed,
+from railradar import (FeedUnavailable, OnwardDisruption, ProviderError, Quota, RailRadarFeed,
                        RateLimited, between_options, map_live, onward_delay,
                        poll_interval, schedule_leg, scheduled_epoch)
 from test_backend import resources
@@ -63,7 +63,7 @@ def test_live_mapper_null_delay_and_no_actual_fix():
         map_live(raw, journey(), T)
 
 
-@pytest.mark.parametrize("status", ["CANCELLED", "NOT_STARTED"])
+@pytest.mark.parametrize("status", ["CANCELLED", "DIVERTED", "NOT_STARTED"])
 def test_unavailable_train_is_not_clear(status):
     with pytest.raises(FeedUnavailable):
         map_live(report("12345", status=status), journey(), T)
@@ -229,3 +229,165 @@ def test_live_mode_fails_closed_without_opt_in(provider, monkeypatch):
     with pytest.raises(ValueError, match="disabled"):
         app.create(request())
     assert provider.between.call_count == 0
+
+
+@pytest.mark.parametrize("status", ["NOT_STARTED", "not-yet-started", "Not Started", "scheduled"])
+def test_onward_schedule_has_no_fabricated_observation(status):
+    raw = {"trainNumber": "12345", "startDate": DAY, "status": status}
+    assert onward_delay(raw, journey(), T) == (0, None)
+    with pytest.raises(FeedUnavailable):
+        onward_delay({**raw, "startDate": "2027-01-19"}, journey(), T)
+
+
+@pytest.mark.parametrize("mode", ["live", "hybrid"])
+def test_late_inbound_still_warns_before_onward_start(provider, mode, monkeypatch):
+    client = boto3.client
+    publish = Mock()
+    monkeypatch.setattr(app.boto3, "client", lambda name, *a, **kw:
+                        Mock(publish=publish) if name == "sns" else client(name, *a, **kw))
+    inbound = report("12345", delay=40)
+    second = {"trainNumber": "12346", "startDate": DAY, "status": "NOT_STARTED"}
+    provider.live.side_effect = [inbound, second, inbound, report("12346")]
+    trip = app.create(request(mode))
+    assert app.poller({}, None)["processed"] == 1
+    stored = app.trip_by_id(trip["tripId"])
+    result = app.view(stored, T)
+    assert result["riskAvailable"] and result["state"] == "RED"
+    assert result["pMiss"] > .95 and result["dataAgeMin"] == .5
+    assert result["leg2"]["depEpoch"] == scheduled_epoch(DAY, "11:00", 1)
+    assert result["leg2"]["delayMin"] == 0 and result["leg2"]["departureAssumed"]
+    assert result["leg2"]["assumptionReason"] == "not_started"
+    assert not result["leg2"]["departureIsEstimate"]
+    assert app.cache_for(stored)["onwardReportEpoch"] is None
+    assert result["nextServices"][0]["platform"] == "unknown"
+    if mode == "live":
+        publish.assert_called_once()
+        assert "assumed on schedule" in publish.call_args.kwargs["Message"]
+    else:
+        publish.assert_not_called()
+    app.refresh_feed(stored, T + 120)
+    actual = app.evaluate(trip["tripId"], T + 120)
+    assert actual["leg2"]["delayMin"] == 3 and actual["leg2"]["departureIsEstimate"]
+    assert not actual["leg2"]["departureAssumed"] and actual["leg2"]["assumptionReason"] is None
+    assert actual["leg2"]["depEpoch"] == scheduled_epoch(DAY, "11:03", 1)
+
+
+@pytest.mark.parametrize("status,stop_status,reason", [
+    ("CANCELLED", "", "cancelled"), ("DIVERTED", "", "diverted"),
+    ("NOT_STARTED", "CANCELED", "cancelled"), ("SCHEDULED", "skipped", "diverted"),
+    ("RUNNING", "diverted", "diverted"),
+])
+def test_unusable_onward_service_blocks_risk_even_when_inbound_late(provider, status, stop_status, reason):
+    second = report("12346", status=status)
+    second["route"][0]["status"] = stop_status
+    provider.live.side_effect = [report("12345", delay=40), second]
+    trip = app.create(request())
+    app.refresh_feed(trip, T)
+    result = app.evaluate(trip["tripId"], T)
+    assert result["feedStatus"] == "onward_" + reason
+    assert result["reportAvailable"] and not result["riskAvailable"]
+    assert not result["leg2"]["departureAssumed"]
+    assert result["pMiss"] is None and result["nextServices"] == []
+    assert app.trip_by_id(trip["tripId"])["lastAlertState"] == "CLEAR"
+
+
+def test_unavailable_onward_report_uses_timetable_but_missing_inbound_never_does(provider):
+    provider.live.side_effect = [report("12345"), FeedUnavailable(), FeedUnavailable()]
+    trip = app.create(request())
+    app.refresh_feed(trip, T + 300)
+    view = app.evaluate(trip["tripId"], T + 300)
+    assert view["dataStale"] and view["dataAgeMin"] == 5.5
+    assert view["riskAvailable"] and view["leg2"]["assumptionReason"] == "no_report"
+    app.refresh_feed(trip, T + 420)
+    unavailable = app.evaluate(trip["tripId"], T + 420)
+    assert unavailable["pMiss"] is None and not unavailable["riskAvailable"]
+    assert unavailable["leg1"]["delayMin"] is None and not unavailable["leg2"]["departureAssumed"]
+
+
+def test_quota_config_is_stable_and_overridable(cache, monkeypatch):
+    from railradar import configured_feed
+    for key in ("BILLING_PERIOD", "MONTHLY_LIMIT", "DAILY_LIMIT", "MINUTE_LIMIT"):
+        monkeypatch.delenv("RAILRADAR_" + key, raising=False)
+    default = configured_feed(cache).quota
+    assert (default.period, default.monthly, default.daily, default.minute) == ("2026-12", 500, 500, 30)
+    monkeypatch.setenv("RAILRADAR_BILLING_PERIOD", "test-cycle")
+    monkeypatch.setenv("RAILRADAR_MONTHLY_LIMIT", "320")
+    assert configured_feed(cache).quota.daily == 320
+    monkeypatch.setenv("RAILRADAR_DAILY_LIMIT", "70")
+    monkeypatch.setenv("RAILRADAR_MINUTE_LIMIT", "12")
+    configured = configured_feed(cache).quota
+    assert (configured.period, configured.monthly, configured.daily, configured.minute) == ("test-cycle", 320, 70, 12)
+    monkeypatch.setenv("RAILRADAR_BILLING_PERIOD", "unconfigured")
+    with pytest.raises(ValueError, match="billing period"):
+        configured_feed(cache)
+
+
+def test_next_day_uses_boarding_date_and_verified_platforms(provider):
+    original_search, original_schedule = provider.between.side_effect, provider.schedule.side_effect
+
+    def search(a, b, day):
+        if day == DAY:
+            return original_search(a, b, day)
+        assert (a, b, day) == ("UBL", "SBC", "2027-01-21")
+        overnight = option("12348", a, b, "00:20", "06:00", day=2)
+        return {"trains": [overnight, overnight, option("12349", a, b, "04:00", "09:00")]}
+
+    def timetable(train):
+        if train == "12348":
+            result = schedule(train, "UBL", "SBC", "00:20", "06:00", day=2)
+            result["route"][0]["platform"] = "6"
+            return result
+        if train == "12347":
+            return schedule(train, "UBL", "SBC", "12:00", "16:30")
+        return original_schedule(train)
+
+    provider.between.side_effect = search
+    provider.schedule.side_effect = timetable
+    trip = app.create(request())
+    app.refresh_feed(trip, T)
+    view = app.evaluate(trip["tripId"], T)
+    assert view["alternativesThrough"] == "2027-01-21"
+    assert view["nextServices"] == [
+        {"train": "12347", "depEpoch": scheduled_epoch(DAY, "12:00", 1), "platform": "2"},
+        {"train": "12348", "depEpoch": scheduled_epoch(DAY, "00:20", 2), "platform": "6"},
+    ]
+    assert [item["train"] for item in trip["scheduledAlternatives"]] == ["12347", "12348", "12349"]
+    assert provider.between.call_count == 3 and provider.schedule.call_count == 4
+
+
+def test_optional_lookups_cannot_prevent_trip_or_risk(provider):
+    original_search, original_schedule = provider.between.side_effect, provider.schedule.side_effect
+
+    def search(a, b, day):
+        if day != DAY:
+            raise RateLimited()
+        return original_search(a, b, day)
+
+    def timetable(train):
+        if train == "12347":
+            raise FeedUnavailable()
+        return original_schedule(train)
+
+    provider.between.side_effect = search
+    provider.schedule.side_effect = timetable
+    trip = app.create(request("hybrid"))
+    app.refresh_feed(trip, T)
+    view = app.evaluate(trip["tripId"], T)
+    assert view["riskAvailable"] and view["alternativesThrough"] == DAY
+    assert view["nextServices"] == [
+        {"train": "12347", "depEpoch": scheduled_epoch(DAY, "12:00", 1), "platform": "unknown"}]
+
+
+@pytest.mark.parametrize("exception,expected", [
+    ({"type": "CANCELLED"}, "cancelled"),
+    ({"type": "MULTIPLE", "multipleExceptions": [{"type": "RESCHEDULED"}, {"type": "DIVERTED"}]}, "diverted"),
+])
+def test_run_exceptions_override_unstarted_status(exception, expected):
+    raw = {**report("12345", status="not-started"), "exceptions": [exception]}
+    with pytest.raises(OnwardDisruption, match=expected):
+        onward_delay(raw, journey(), T)
+    raw["exceptions"] = [{"type": "RESCHEDULED"}]
+    assert onward_delay(raw, journey(), T) == (0, None)
+    raw["route"][-1]["status"] = "skipped"
+    with pytest.raises(OnwardDisruption, match="diverted"):
+        onward_delay(raw, journey(), T)
