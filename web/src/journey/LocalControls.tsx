@@ -1,13 +1,14 @@
-import { useState } from 'react'
+import { lazy,Suspense,useState } from 'react'
+import { command,follow,refresh,useWatch } from '../api/watch'
 import { createTrip } from '../api/create'
-import { integration, trips } from '../api/service'
+import { integration } from '../api/service'
 import type { RiderProfile, TripState } from '../api/contract'
 import { customRoute, demoRoute, type TripRoute } from '../api/contract'
 import { StationSearch } from '../StationSearch'
 import { useRail, type Network } from '../rail'
 import { useJourney } from './store'
 import './local.css'
-
+const History=lazy(()=>import('./History'))
 const fields: [keyof TripRoute, string][] = [
   ['originId', 'From'], ['interchangeId', 'Change at'], ['destinationId', 'To'],
 ]
@@ -16,6 +17,7 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
   const draft = useJourney(s => s.routeDraft)
   const choose = useJourney(s => s.chooseStation)
   const route = draft ?? trip?.route ?? demoRoute
+  const { busy: updating, problem, frozen } = useWatch()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [profile, setProfile] = useState<RiderProfile>('normal')
@@ -23,7 +25,6 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
   const [gap, setGap] = useState(20)
   const [email, setEmail] = useState('')
   const [confirmEmail, setConfirmEmail] = useState(false)
-  const [frozen, setFrozen] = useState(false)
 
   async function run(task: () => Promise<TripState>) {
     if (busy) return
@@ -41,20 +42,11 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
 
   function update(action: 'freeze' | 'delay' | 'reset', minutes = 0) {
     if (!trip) return
-    const tripId = trip.tripId
-    void run(async () => {
-      if (action === 'freeze') {
-        await trips.simulate('freeze', { tripId, freeze: !frozen })
-        setFrozen(!frozen)
-      } else if (action === 'reset') {
-        await trips.simulate('reset', { tripId })
-        setFrozen(false)
-      } else await trips.simulate('delay', { tripId, addMinutes: minutes })
-      return trips.getState(tripId)
-    })
+    void command(action, minutes)
   }
 
-  return <fieldset className="local-api" disabled={busy}>
+  return <>
+  <fieldset className="local-api" disabled={busy || updating}>
     <legend>Simulated trip</legend>
     <p className="hint">{!trip ? 'Choose two legs and a transfer station.' : customRoute(trip.route) ? 'Simulated times and transfer. Map shows stations only.' : 'L1 to L2 via Hubballi.'} {integration && 'Local evaluation only. No email delivery.'}</p>
     {confirmEmail && <p className="hint" role="status">Check your inbox for an Amazon SNS confirmation if this is your first subscription.</p>}
@@ -65,9 +57,9 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
         <button onClick={() => update('delay',15)}>+15 min</button>
         <button onClick={() => update('freeze')}>{frozen ? 'Resume' : 'Freeze'}</button>
         <button onClick={() => update('reset')}>Reset</button>
-        <button onClick={() => void run(() => trips.getState(trip.tripId))}>Refresh</button>
+        <button onClick={() => void refresh()}>{problem ? 'Retry' : 'Refresh'}</button>
       </div>
-      <p className="hint">{frozen ? 'Feed frozen. Resume to apply delays.' : 'Amber needs two readings at least a minute apart. Red can appear immediately. Refresh only reads state.'}</p>
+      <p className="hint">{problem || (frozen ? 'Feed frozen. Resume to apply delays.' : 'Amber needs two readings at least a minute apart. Red can appear immediately. Refresh only reads state.')}</p>
     </>}
     <details open={!trip || !!draft}>
       <summary>New connection</summary>
@@ -75,9 +67,9 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
         e.preventDefault()
         void run(async () => {
           const result = await createTrip(profile, arrival, gap, email, route)
+          follow(result)
           useJourney.setState({ routeDraft: undefined })
           useRail.getState().select(null)
-          setFrozen(false)
           setConfirmEmail(!!email.trim())
           setEmail('')
           return result
@@ -107,4 +99,6 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
     {busy && <p role="status">Updating trip...</p>}
     {error && <p role="alert">{error}</p>}
   </fieldset>
+  {trip && <Suspense fallback={<p>Loading chart…</p>}><History/></Suspense>}
+  </>
 }

@@ -6,6 +6,8 @@ import { useJourney } from './journey/store'
 import { JourneyPanel } from './journey/JourneyPanel'
 import { apiControls, isMock, mockService, sourceLabel, tripId } from './api/service'
 import { keyStops, title, useRail, type Network } from './rail'
+import { initial,stop } from './api/watch'
+import { Notice } from './journey/Notice'
 import '@fontsource-variable/manrope'
 import './app.css'
 import './journey/journey.css'
@@ -74,10 +76,12 @@ function App() {
       if (!data.stations?.length) throw Error('No stations')
       setNetwork(data)
     }).catch(() => setFailed(true))
-    void useJourney.getState().load()
-    if (isMock) return
-    const timer = window.setInterval(() => void useJourney.getState().refresh(), 15000)
-    return () => window.clearInterval(timer)
+    if (isMock) {
+      void useJourney.getState().load()
+      return
+    }
+    void initial()
+    return stop
   }, [])
   return <div className="app" data-theme={dark ? 'dark' : 'light'}>
     <header className="flex items-center justify-between">
@@ -103,6 +107,7 @@ function App() {
       </div>
     </header>
     <main className="relative flex-1 min-h-0">
+      {!isMock && <Notice/>}
       {network ? <>
         <Suspense fallback={<div className="loading">Loading map…</div>}><RailMap network={network}/></Suspense>
         {!demo && (view === 'corridor' || station) && <Corridor network={network}/>}

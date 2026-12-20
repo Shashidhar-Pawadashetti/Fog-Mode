@@ -23,9 +23,14 @@ export function requestFor(profile: RiderProfile, now: number, arrivalMin = 10, 
 
 export async function createTrip(profile: RiderProfile, arrival: number, gap: number, email = '', route?: TripRoute) {
   if (!apiBase) throw Error('Configure VITE_API_BASE_URL')
+  return submit(requestFor(profile, Math.floor(Date.now()/1000), arrival, gap, email, route))
+}
+
+export async function submit(payload: ReturnType<typeof requestFor>) {
+  if (!apiBase) throw Error('Configure VITE_API_BASE_URL')
   const response = await checkedFetch(apiBase.replace(/\/$/, '') + '/create-trip', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(requestFor(profile, Math.floor(Date.now()/1000), arrival, gap, email, route)),
+    body: JSON.stringify(payload),
   })
   return tripSchema.parse(await response.json())
 }

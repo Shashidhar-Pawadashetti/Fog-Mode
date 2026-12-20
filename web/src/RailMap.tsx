@@ -6,8 +6,8 @@ import { anchors, title, useRail, type Network, type Station } from './rail'
 import { customRoute } from './api/contract'
 import { stationsFor } from './stationIndex'
 import { isMock } from './api/service'
+import { Reported } from './sim/Reported'
 import { Trains } from './sim/Trains'
-import { ApiTrains } from './sim/ApiTrains'
 import { useJourney } from './journey/store'
 import type { LineString } from 'geojson'
 import { lineSliceAlong, lineString } from '@turf/turf'
@@ -40,7 +40,7 @@ function fit(map: Map, network: Network, duration = 550) {
   const short = map.getContainer().clientHeight < 480
   const narrow = map.getContainer().clientWidth < 1080
   const padding = mobile
-    ? { top: 86, bottom: short ? 136 : 216, left: 38, right: 64 }
+    ? { top: 86, bottom: short ? 136 : 216, left: isMock ? 38 : 104, right: 64 }
     : { top: 105, bottom: 134, left: useJourney.getState().view === 'journey' ? 432 : 377, right: narrow ? 80 : 136 }
   if (useRail.getState().nationwide) {
     padding.top = mobile ? 60 : 42
@@ -71,6 +71,12 @@ function pin(map: Map, s: Station, active: boolean, hub: boolean, compact: boole
 export default function RailMap({ network }: { network: Network }) {
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<Map | null>(null)
+  const [offline,setOffline]=useState(()=>!navigator.onLine || new URLSearchParams(location.search).has('tracksOnly'))
+  useEffect(()=>{
+    const fallback=()=>setOffline(true)
+    window.addEventListener('offline',fallback)
+    return ()=>window.removeEventListener('offline',fallback)
+  },[])
   const [ready, setReady] = useState<Map>()
   const [error, setError] = useState('')
   const demo = useJourney(s => !!s.demo)
@@ -105,13 +111,17 @@ export default function RailMap({ network }: { network: Network }) {
     map.touchZoomRotate.disableRotation()
     fit(map, network, 0)
     map.on('error', event => {
+      if (('sourceId' in event && event.sourceId==='base') || /openfreemap|glyph|failed to fetch|networkerror/i.test(event.error.message)) {
+        setOffline(true)
+        return
+      }
       console.error(event.error)
       setError('Some map layers could not load. Check your connection.')
     })
     map.on('click', e => {
       if (!map.getLayer('dots')) return
       const { x, y } = e.point
-      const hits = map.queryRenderedFeatures([[x-8,y-8],[x+8,y+8]], { layers: ['dots','labels'] })
+      const hits = map.queryRenderedFeatures([[x-8,y-8],[x+8,y+8]], { layers: map.getLayer('labels')?['dots','labels']:['dots'] })
       const station = network.stations.find(s => s.id === hits[0]?.properties.id)
       if (station) select(station)
     })
@@ -165,8 +175,13 @@ export default function RailMap({ network }: { network: Network }) {
       paint:{ 'line-color':dark ? '#8bd8ff' : '#1065bc', 'line-opacity':.48,
         'line-width':['get','width'], 'line-blur':3 },
     })
-    map.setStyle(spec)
-  }, [network, dark, tracks, stations, plan, line, custom, nationwide])
+    if(offline){
+      delete spec.sources.base
+      delete spec.glyphs
+      spec.layers=spec.layers.filter(l=>l.type!=='symbol' && !('source' in l && l.source==='base'))
+    }
+    map.setStyle(spec,{diff:false})
+  }, [network, dark, tracks, stations, plan, line, custom, nationwide, offline])
 
   useEffect(() => {
     const map = mapRef.current
@@ -196,7 +211,10 @@ export default function RailMap({ network }: { network: Network }) {
   return <>
     <div ref={container} data-risk={customRoute(trip?.route) && view === 'corridor' ? undefined : trip?.state} className="absolute inset-0" aria-label="India railway map" />
     {ready && !nationwide && isMock && <Trains key={String(demo)} map={ready} network={network}/>}
-    {ready && !nationwide && !isMock && line && trip && !customRoute(trip.route) && <ApiTrains map={ready} network={network} line={line} trip={trip}/>}
+    {ready && !nationwide && !isMock && line && trip && !customRoute(trip.route) &&
+      <Reported key={trip.tripId} map={ready} line={line} trip={trip}
+        hub={network.stations.find(s=>s.code==='UBL')?.km ?? trip.interchange.distanceKm}/>}
+    {offline && <button className="panel offline-mode" onClick={()=>{setError('');setOffline(false)}}>Tracks only · Retry basemap</button>}
     {error && <div className="map-warning panel" role="alert">{error}</div>}
     <div className="tools grid gap-3 absolute right-5">
       <button className="panel square india" title="Show all India" aria-label="Show all India" aria-pressed={nationwide}

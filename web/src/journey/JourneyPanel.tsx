@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from 'react'
 import { ArrowRight, ChevronDown, ChevronUp, Clock3, Pencil, Radio, Route, TrainFront } from 'lucide-react'
 import type { RiskState, TripState } from '../api/contract'
+import { initial, stop } from '../api/watch'
+import { plannerSeed } from '../api/service'
 import { LocalControls } from './LocalControls'
 import { isMock, integration, apiControls } from '../api/service'
 import { useRail, type Network } from '../rail'
@@ -111,6 +113,7 @@ function Monitor({ trip, plan, network }: { trip: TripState; plan: Plan; network
       <span>Required<b>{mins(required)}</b></span>
       <span>Margin<b>{t.departed ? 'Closed' : (Math.round(margin)>0 ? '+' : '')+mins(margin)}</b></span>
     </div>
+    <p className="hint">Static baseline · The margin uses fixed walking and buffer times. The backend estimates risk separately.</p>
     <p className="hint">{t.departed ? 'The onward train has departed.' : margin < 0 ? 'The current window is shorter than your transfer allowance.' : 'Your transfer allowance fits the current window.'}</p>
     <div className="last-report"><Radio size={14}/> L1 report {time(t.reported,true)} · {t.frozen ? 'Frozen · ' : ''}{Math.max(0,Math.floor(t.now-t.reported))}s ago</div>
     <div className="last-report"><Radio size={14}/> L2 report {time(t.secondReported,true)} · {t.secondFrozen ? 'Frozen · ' : ''}{Math.max(0,Math.floor(t.now-t.secondReported))}s ago</div>
@@ -135,6 +138,13 @@ function Monitor({ trip, plan, network }: { trip: TripState; plan: Plan; network
 function ApiJourney({ trip, network }: { trip?: TripState; network: Network }) {
   const refreshError = useJourney(s => s.refreshError)
   return <div className="j-body">
+    {!trip && apiControls && <>
+      <Planner network={network} trip={plannerSeed}/>
+      <details className="custom-connection">
+        <summary>Create a connection between any stations</summary>
+        <LocalControls network={network}/>
+      </details>
+    </>}
     {trip && <>
       <Risk trip={trip}/>
       {trip.route && <p className="route-summary">{trip.route.originId} → {trip.route.interchangeId} → {trip.route.destinationId}</p>}
@@ -146,10 +156,14 @@ function ApiJourney({ trip, network }: { trip?: TripState; network: Network }) {
       {trip.nextServices.map(s => <p key={s.train+s.depEpoch}>{s.train} · {time(s.depEpoch)} · PL {s.platform}</p>)}
       {!trip.nextServices.length && <p>No alternatives reported.</p>}
       {refreshError && <p role="alert">{refreshError}</p>}
+      <button className="quiet" onClick={() => {
+        stop()
+        useJourney.setState({ trip: undefined, plan: undefined, timing: undefined, editing: true })
+      }}>Plan another journey</button>
     </>}
-    {apiControls ? <LocalControls trip={trip} network={network}/> : trip
+    {trip && apiControls ? <LocalControls trip={trip} network={network}/> : trip
       ? <button className="quiet" onClick={() => void useJourney.getState().refresh()}>Refresh trip</button>
-      : <p role="alert">Configure VITE_TRIP_ID to monitor an existing trip.</p>}
+      : !apiControls && <p role="alert">Configure VITE_TRIP_ID to monitor an existing trip.</p>}
   </div>
 }
 
@@ -172,10 +186,10 @@ export function JourneyPanel({ network }: { network: Network }) {
     <div className="j-content" hidden={collapsed}>
       {loading ? <p className="j-body" role="status">Loading journey…</p> :
         error || (isMock && !trip) ? <div className="j-body" role="alert">{error || 'No trip available.'}
-          <button className="quiet" onClick={() => void useJourney.getState().load()}>Retry</button></div> :
-        !isMock || !trip ? <ApiJourney trip={trip} network={network}/> :
-        plan && !editing ? <Monitor network={network} plan={plan} trip={trip}/> :
-        <Planner network={network} trip={trip}/>}
+          <button className="quiet" onClick={() => void (isMock ? useJourney.getState().load() : initial())}>Retry</button></div> :
+        !isMock ? <ApiJourney trip={trip} network={network}/> :
+        plan && !editing && trip ? <Monitor network={network} plan={plan} trip={trip}/> :
+        <Planner network={network} trip={trip ?? plannerSeed}/>}
     </div>
   </aside>
 }

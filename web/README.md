@@ -35,7 +35,7 @@ Copy `.env.example` to `.env.local` for overrides and restart Vite. All VITE var
 
 - `VITE_DATA_SOURCE=cloud` is the default. The dev server forwards `/api` to the local signing proxy on port 3002. Use `--mode cloud` to override a local mock setting. Set `VITE_TRIP_ID` to open an existing trip. Leave it blank to start at the creation form.
 - `VITE_DATA_SOURCE=mock` uses read-only `mocks/{clear,amber,red}.json`. Pick a starting fixture with `VITE_MOCK_STATE=CLEAR`, `AMBER` or `RED`.
-- `VITE_DATA_SOURCE=http` reads from `VITE_TRIP_STATE_URL`, a full URL or origin-relative path containing `{tripId}`. Set `VITE_TRIP_ID` for a read-only monitor. Set `VITE_API_BASE_URL` to enable POST `/create-trip`, `/sim/delay`, `/sim/freeze` and `/sim/reset`.
+- `VITE_DATA_SOURCE=http` reads from `VITE_TRIP_STATE_URL`, a full URL or origin-relative path containing `{tripId}`. Set `VITE_TRIP_ID` for an existing trip and `VITE_RIDER_PROFILE` to `normal`, `luggage` or `step-free` when the API omits the profile. Set `VITE_API_BASE_URL` to enable POST `/create-trip`, `/sim/delay`, `/sim/freeze` and `/sim/reset`.
 - Lambda determines `state`, `pMiss` and `dataStale`. The frontend validates the JSON shape and requires the response ID to match the requested trip exactly.
 
 ## India station directory
@@ -109,6 +109,8 @@ These are illustrative journey-planning allowances. The current transfer window 
 
 **Risk example** reloads the original Clear, Amber or Red JSON fixture and restarts playback with its initial delay. The probability, classification and snapshot age come directly from that fixture. Profile choices and playback controls change the time available for the connection independently. The backend owns risk evaluation. The two later departures are offsets from L2 in the fixture. Their display names are illustrative, and the arrival estimates use the simulated L2 duration to the chosen destination.
 
+The planner and API controls support the backend trip contract described below.
+
 ## Fog Mode demo
 
 Choose **Demo** in mock mode. This restarts playback on the approach to Hubballi. Select **Run automated demo** to run the sequence in real seconds while the simulation advances at 30×. Manual controls interrupt the script. Exit Demo to return to the selected journey.
@@ -127,3 +129,35 @@ Select Hubballi's colored ring for the current P(miss). Use **Risk example** to 
 
 ### Corridor distance reference
 Indian Railways [Southern Zone timetable, 15 August 2018, PDF page 144](https://sr.indianrailways.gov.in/cris/uploads/files/1536216488446-South-Zone-Timetable-2018.pdf#page=144) lists Hubballi at 469 km and Belagavi at 611 km from KSR Bengaluru. The BGM-origin axis is 0 / 142 / 611 km. These are published whole-kilometre timetable figures, not a verified current 2026 timetable. OSM geometry length is separately retained as geometryKm; intermediate distances are interpolated estimates, not official station chainages.
+
+## Next phase
+
+Confirm deployed API authentication and SNS delivery before a cloud rehearsal.
+
+## HTTP monitoring and backup demos
+
+Use Node 22 with npm ci in web. Run npm run dev for the default AWS demo, or select mock mode for the fixture demo; select Demo and start the 65-second sequence. Add ?tracksOnly to either URL to suppress external basemap requests. Local tracks, route geometry and station dots remain available when the tile provider is unreachable. The app and API still need to be served.
+
+### Local backend rehearsal on Windows
+
+From web, run the following in PowerShell. The first two commands are for a fresh environment.
+
+```powershell
+py -3.11 -m venv .cache/phase6/venv
+.\.cache\phase6\venv\Scripts\python.exe -m pip install -r ../backend/requirements-dev.txt
+.\.cache\phase6\venv\Scripts\python.exe scripts/local_api.py
+```
+
+In another terminal in web, run `npm run dev -- --mode integration` and open http://127.0.0.1:5174/. This mode proxies /api to the loopback server on port 3001. It uses the backend handlers and Moto test fixture. No cloud deployment, scheduler or real SNS delivery is involved. Restarting clears local trips.
+
+- Select Plan another journey to choose stations, rider and departure in IST. Arrival at Hubballi must fall within 24 hours. The frontend computes scheduled arrival from the selected origin and the local timetable. The API accepts the two train IDs, interchange, rider, scheduled arrival and connecting departure. Station selections remain local.
+- For a repeatable comparison choose Create local trip on the opening example. Click +12 min, New reading and +15 min. The static rule fires above 10 minutes for a normal rider. The backend waits for a second eligible reading before Amber and can escalate immediately to Red. New reading calls delay with zero minutes. Refresh only retrieves state.
+- Polling waits four seconds after each read. Static and Fog Mode times are first observations in this browser session. The chart retains 120 samples. Reset clears history. Amber/Red entry lines are 25/60% for Normal, 22/55% for Luggage and 20/50% for Step-free. The backend owns state transitions.
+- The backend uses the corridor distance axis: 142 km at UBL and 611 km at SBC. Older HTTP snapshots with synthetic distances are projected proportionally onto the local corridor. L2 stays at UBL until the API reports movement. L1 uncertainty illustrates possible travel at up to 105 km/h, bounded at UBL. It is not a probability interval.
+- For a separate HTTP service use VITE_DATA_SOURCE=http, VITE_API_BASE_URL pointing at a compatible gateway or same-origin proxy, and optionally VITE_TRIP_STATE_URL with {tripId}. Leave VITE_TRIP_ID empty for the planner. For existing trips set VITE_RIDER_PROFILE to normal, luggage or step-free because the API omits the profile. The default is normal. IAM deployments require a signing proxy or agreed browser authentication. Never place AWS secrets in Vite variables.
+
+### Checks and recordings
+
+Run npm test and npm run build. With Chrome installed, run node scripts/browser.mjs --preview, node scripts/journey.mjs --preview and node scripts/fog.mjs --preview individually. With both local API servers running, run node scripts/integration.mjs, node scripts/http-browser.mjs and node scripts/http-planner.mjs. The latter starts a temporary Vite server on port 5176 and injects a fresh position to verify live rendering.
+
+The local recordings folder contains Fog-Mode-Backup.mp4 (scripted fixture walkthrough) and Fog-Mode-API.mp4 (local handler comparison). To record again, install Playwright FFmpeg with npx playwright-core install ffmpeg. Use node scripts/fog.mjs --preview --record and node scripts/record-api.mjs. Convert .cache/backup.webm and .cache/api.webm with FFmpeg using H.264 and yuv420p. Recordings have no narration.

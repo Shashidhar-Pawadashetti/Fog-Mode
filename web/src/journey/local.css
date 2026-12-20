@@ -22,3 +22,12 @@
 @media (max-width: 760px) {
   .local-api .route-search input { font-size: 16px; }
 }
+.api-notice {position:absolute;top:16px;right:18px;z-index:5;width:min(350px,calc(100% - 36px));font-size:13px}
+.api-notice .panel {padding:12px 16px;border-left:4px solid var(--ring,#e09c28);line-height:1.55}
+.api-notice button {float:right;font-size:22px;line-height:32px;width:34px}
+.compare {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.compare span {padding:10px;background:var(--bg);border-radius:10px}
+.compare b {display:block;font-size:16px}
+.history {min-width:0}
+.planner fieldset {min-width:0}
+@media(max-width:760px){.api-notice{top:5px;font-size:11px}.api-notice .panel{padding:6px 10px}.app:has(.local-api) aside.journey{max-height:58%}}
