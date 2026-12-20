@@ -367,16 +367,36 @@ def test_legacy_route_defaults(resources):
     assert snapshot["interchange"] == {"station": "Hubballi", "distanceKm": 142}
 
 
-def test_red_eases_to_amber_then_clear_once_even_inside_cooldown(publish, clock, monkeypatch):
+def test_red_eases_to_amber_then_clear_only_after_cooldown(publish, clock, monkeypatch):
     monkeypatch.setenv("ALERT_COOLDOWN_SECONDS", "300")
-    tid = new_trip()["tripId"]
-    # With the current corridor model, 12 minutes of delay is still above
-    # the Red exit threshold (40%). At 11 minutes the risk is in Amber.
-    # Test genuine hysteresis rather than changing thresholds for the fixture.
-    for minutes, expected in [(27, "RED"), (-15, "RED"), (-1, "AMBER"),
-                              (0, "AMBER"), (-11, "CLEAR"), (0, "CLEAR"),
-                              (27, "RED")]:
-        assert sim(tid, "delay", addMinutes=minutes)["state"] == expected
+    t = clock[0]
+    tid = new_trip(leg1={"train": "L1", "scheduledArrivalEpoch": t + 1200},
+                   leg2={"train": "L2", "scheduledDepartureEpoch": t + 2400})["tripId"]
+    assert sim(tid, "delay", addMinutes=27)["state"] == "RED"
+    # 12 minutes is still above the Red exit threshold; 11 is Amber.
+    assert sim(tid, "delay", addMinutes=-15)["state"] == "RED"
+    assert sim(tid, "delay", addMinutes=-1)["state"] == "AMBER"
+    pending = app.trip_by_id(tid)
+    assert pending["lastAlertState"] == "RED"
+    assert pending["pendingAlert"]["state"] == "AMBER"
+    assert publish.call_count == 1
+    clock[0] = t + 299
+    assert sim(tid, "delay", addMinutes=0)["state"] == "AMBER"
+    assert publish.call_count == 1
+    clock[0] = t + 300
+    assert sim(tid, "delay", addMinutes=0)["state"] == "AMBER"
+    assert publish.call_count == 2
+
+    assert sim(tid, "delay", addMinutes=-11)["state"] == "CLEAR"
+    assert app.trip_by_id(tid)["pendingAlert"]["state"] == "CLEAR"
+    clock[0] = t + 599
+    assert sim(tid, "delay", addMinutes=0)["state"] == "CLEAR"
+    assert publish.call_count == 2
+    clock[0] = t + 600
+    assert sim(tid, "delay", addMinutes=0)["state"] == "CLEAR"
+    assert publish.call_count == 3
+    # A renewed escalation must bypass even the cooldown after a recovery.
+    assert sim(tid, "delay", addMinutes=27)["state"] == "RED"
     messages = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]
     assert [m["state"] for m in messages] == ["RED", "AMBER", "CLEAR", "RED"]
     assert messages[1]["previousState"] == "RED" and "decreased" in messages[1]["message"]
@@ -385,16 +405,55 @@ def test_red_eases_to_amber_then_clear_once_even_inside_cooldown(publish, clock,
     assert publish.call_count == 4
 
 
-def test_red_can_recover_directly_to_clear_without_spurious_alerts(publish, clock, monkeypatch):
+def test_delay_flapping_does_not_publish_repeated_alerts_within_cooldown(publish, clock, monkeypatch):
     monkeypatch.setenv("ALERT_COOLDOWN_SECONDS", "300")
+    t = clock[0]
     tid = new_trip()["tripId"]
     assert sim(tid, "delay", addMinutes=27)["state"] == "RED"
-    assert sim(tid, "delay", addMinutes=-27)["state"] == "CLEAR"
+    for offset, minutes, expected in [(40, -27, "CLEAR"), (80, 27, "RED"),
+                                      (120, -27, "CLEAR"), (160, 27, "RED"),
+                                      (200, -27, "CLEAR")]:
+        clock[0] = t + offset
+        assert sim(tid, "delay", addMinutes=minutes)["state"] == expected
+        stored = app.trip_by_id(tid)
+        assert stored["lastAlertState"] == "RED"
+        assert stored["lastAlertEpoch"] == t
+        assert publish.call_count == 1
+        if expected == "CLEAR":
+            assert stored["pendingAlert"]["state"] == "CLEAR"
+        else:
+            # A queued recovery is invalid once risk returns to Red.
+            assert "pendingAlert" not in stored
+
+    clock[0] = t + 299
+    assert sim(tid, "delay", addMinutes=0)["state"] == "CLEAR"
+    assert publish.call_count == 1
+    clock[0] = t + 300
+    assert sim(tid, "delay", addMinutes=0)["state"] == "CLEAR"
     assert sim(tid, "delay", addMinutes=0)["state"] == "CLEAR"
     messages = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]
     assert [m["state"] for m in messages] == ["RED", "CLEAR"]
+    assert messages[1]["previousState"] == "RED" and "recovered" in messages[1]["message"]
+
+
+def test_red_recovery_to_clear_supersedes_queued_amber_notice(publish, clock, monkeypatch):
+    monkeypatch.setenv("ALERT_COOLDOWN_SECONDS", "300")
+    t = clock[0]
+    tid = new_trip()["tripId"]
+    assert sim(tid, "delay", addMinutes=27)["state"] == "RED"
+    assert sim(tid, "delay", addMinutes=-16)["state"] == "AMBER"
+    assert app.trip_by_id(tid)["pendingAlert"]["state"] == "AMBER"
+    assert sim(tid, "delay", addMinutes=-11)["state"] == "CLEAR"
+    assert app.trip_by_id(tid)["pendingAlert"]["state"] == "CLEAR"
+    assert publish.call_count == 1
+    # The scheduler publishes the latest valid recovery on an eligible poll.
+    clock[0] = t + 300
+    assert app.poller({}, None)["processed"] == 1
+    assert app.trip_by_id(tid)["lastAlertState"] == "CLEAR"
+    assert "pendingAlert" not in app.trip_by_id(tid)
+    messages = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]
+    assert [m["state"] for m in messages] == ["RED", "CLEAR"]
     assert messages[1]["previousState"] == "RED"
-    assert "recovered" in messages[1]["message"]
 
 
 def test_clear_recovery_retries_same_event_and_supersedes_deferred_warning(publish, clock, monkeypatch):
@@ -403,17 +462,22 @@ def test_clear_recovery_retries_same_event_and_supersedes_deferred_warning(publi
     sim(tid, "delay", addMinutes=60)
     sim(tid, "delay", addMinutes=-33)
     assert app.trip_by_id(tid)["pendingAlert"]["state"] == "RED"
+    sim(tid, "delay", addMinutes=-27)
+    pending = app.trip_by_id(tid)["pendingAlert"]
+    assert pending["state"] == "CLEAR"
+    assert publish.call_count == 1
+    clock[0] += 300
     publish.side_effect = ClientError({"Error": {"Code": "InternalError"}}, "Publish")
-    result = app.simulator_handler(event({"tripId": tid, "addMinutes": -27}, "delay"), None)
+    result = app.simulator_handler(event({"tripId": tid, "addMinutes": 0}, "delay"), None)
     assert result["statusCode"] == 503
     failed = app.trip_by_id(tid)
-    assert failed["lastAlertState"] == "RED" and failed["pendingAlert"]["state"] == "CLEAR"
+    assert failed["lastAlertState"] == "RED" and failed["pendingAlert"] == pending
     publish.side_effect = None
     app.poller({}, None)
     app.evaluate(tid)
     messages = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]
     assert [m["state"] for m in messages] == ["RED", "CLEAR", "CLEAR"]
-    assert messages[1]["eventId"] == messages[2]["eventId"]
+    assert messages[1]["eventId"] == messages[2]["eventId"] == pending["eventId"]
 
 
 def test_no_recovery_for_a_warning_that_never_published(publish, clock):

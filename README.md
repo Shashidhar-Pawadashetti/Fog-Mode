@@ -29,7 +29,7 @@ Fog Mode treats missing time as uncertainty, estimates miss probability as a dis
 ## Features
 
 - **Probabilistic risk engine** — Runs a 2,000-sample Monte Carlo simulation in AWS Lambda (`P(Leg 1 arrival + transfer > Leg 2 departure)`), modeling right-skewed delay drift, lognormal walking time, platform-change probability, and data staleness.
-- **Three-state alert hysteresis** — `CLEAR`, `AMBER` (requires two readings ≥ 60s apart within 35 minutes of arrival), and `RED` (can escalate immediately), with a 300-second cooldown for same-severity updates.
+- **Three-state alert hysteresis** — `CLEAR`, `AMBER` (requires two readings ≥ 60s apart within 35 minutes of arrival), and `RED` (can escalate immediately), with a 300-second cooldown for recoveries and same-severity updates. Only escalation above the last published severity bypasses it.
 - **Rider profiles** — Tailored walking-time multipliers and risk thresholds for `normal`, `luggage`, and `step-free` travelers.
 - **AWS-native backend** — EventBridge Scheduler, Lambda, DynamoDB, API Gateway (`AWS_IAM`), and SNS email alerts filtered per `tripId`.
 - **Interactive MapLibre map** — Dark/light basemap (OpenFreeMap), Karnataka track geometry, animated Belagavi → Hubballi → Bengaluru (`BGM` → `UBL` → `SBC`) corridor simulation, live vs. estimated markers, staleness uncertainty cone, and interchange risk ring.
@@ -71,6 +71,8 @@ flowchart LR
 
 ---
 
+For the demo deployment, rehearsals and fallback, see [Cloud rehearsal checklist](docs/DEMO_REHEARSAL.md).
+
 ## Risk Model & Alert States
 
 Implemented in [`backend/src/risk.py`](backend/src/risk.py):
@@ -86,7 +88,7 @@ Implemented in [`backend/src/risk.py`](backend/src/risk.py):
 | `luggage` | 1.30× | `pMiss > 0.22` | `pMiss < 0.15` | `pMiss > 0.55` | `pMiss < 0.35` |
 | `step-free` | 1.65× | `pMiss > 0.20` | `pMiss < 0.15` | `pMiss > 0.50` | `pMiss < 0.30` |
 
-*Escalating above the last published severity bypasses the 300-second cooldown; service changes at the same severity wait for the cooldown.*
+*Escalating above the last published severity bypasses the 300-second cooldown. Recovery and same-severity service changes wait for the first eligible evaluation after cooldown; obsolete queued recoveries are discarded. The UI reflects the current risk without waiting for email.*
 
 ---
 

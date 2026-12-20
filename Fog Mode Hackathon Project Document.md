@@ -116,7 +116,7 @@ We estimate `P(miss) = P(arrival of Leg 1 + transfer time > departure of Leg 2)`
 Rules that keep alerts trustworthy:
 
 - Send an alert when the published state escalates or de-escalates, or when the recommended next service changes at a non-Clear severity.
-- Any state change bypasses the five-minute cooldown. A change to the suggested service at the same severity waits.
+- Only an escalation above the last published severity bypasses the five-minute cooldown. De-escalations and same-severity service changes wait for the first eligible evaluation; a queued recovery is discarded if no longer current. The map still updates immediately.
 - The distribution widens as reports age. At five minutes, the map and alert text flag stale data.
 - The table uses the normal profile. Luggage riders enter Amber above 22% and Red above 55%, then exit Red below 35%. Step-free riders use 20%, 50% and 30% respectively.
 - Alerts never tell users to run. They name a calm action, such as moving toward the exit nearest the next platform.
@@ -340,7 +340,7 @@ Simulator endpoints used by the demo console: `POST /sim/delay` (tripId, addMinu
 3. Reset to restart the clock. Add 12 minutes once. The first reading stays Clear. A scheduled reading at least a minute later confirms Amber.
 4. Show the Amazon SNS email with the estimated risk, report age and suggested departures.
 5. Add 15 more minutes. Show the immediate Red escalation and explain that L3, L4 and L5 are synthetic offsets from the chosen departure.
-6. Click **Recover 27 min** to remove the simulated delay. Show the lower-risk state and corresponding notification (if the risk crosses its exit threshold), without resetting alert history.
+6. Click **Recover 27 min** to remove the simulated delay. Show the lower-risk state immediately (if it crosses its exit threshold), without resetting alert history. Explain that recovery email waits five minutes after the last published alert and the next eligible evaluation, so noisy feeds cannot repeatedly announce recovery.
 7. In a separate run, reset and freeze reports. Show the growing illustrative cone, the five-minute stale warning and the changing risk even with zero reported delay.
 8. Briefly show nationwide station search. Explain that other routes use straight-line distance, a generic six-minute average walk and illustrative risk only; no actual later trains are offered.
 

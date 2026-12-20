@@ -376,7 +376,10 @@ def evaluate(trip_id, t=None):
         alert = {"state": state, "eventId": uuid.uuid4().hex}
         trip["pendingAlert"] = alert
     cooldown = int(os.getenv("ALERT_COOLDOWN_SECONDS", "300"))
-    publish = bool(alert and (state_change or t - last_epoch >= cooldown))
+    # Only a higher severity than the last published alert bypasses cooldown.
+    # A queued recovery stays pending until eligible, and is dropped if obsolete.
+    escalation = ORDER[state] > ORDER[last_state]
+    publish = bool(alert and (escalation or t - last_epoch >= cooldown))
     if publish:
         trip.update(lastAlertEpoch=t, lastAlertState=state, lastAlertId=alert["eventId"])
         trip.pop("pendingAlert", None)
