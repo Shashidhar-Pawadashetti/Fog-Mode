@@ -17,6 +17,7 @@ export function customRoute(value?: TripRoute) {
 export const tripSchema = z.object({
   tripId: name,
   route: route.optional(),
+  emailStatus: z.enum(['pending', 'subscribed', 'unavailable']).optional(),
   state: riskState,
   pMiss: z.number().min(0).max(1),
   dataAgeMin: z.number().nonnegative(),

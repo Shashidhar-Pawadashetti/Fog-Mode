@@ -5,22 +5,22 @@ import { useJourney } from '../journey/store'
 import { profiles } from '../journey/plan'
 
 export const thresholds = {normal:[25,60], luggage:[22,55], 'step-free':[20,50]}
-const rank = { CLEAR:0, AMBER:1, RED:2 }
+export const rank = { CLEAR:0, AMBER:1, RED:2 }
 export interface Trace {
   samples: { at:number; risk:number }[]
   baseline?:number
   fog?:number
-  notice?:TripState
+  notice?:TripState & { previousState: TripState['state'] }
   previous?:TripState['state']
 }
 export function record(old:Trace,t:TripState,profile:RiderProfile,at=Date.now()):Trace {
   const rule = profiles[profile]
-  const raised = old.previous !== undefined && rank[t.state] > rank[old.previous]
+  const previous = old.previous
   return {
     samples:[...old.samples.slice(-119),{at,risk:Math.round(t.pMiss*10000)/100}],
     baseline:old.baseline ?? (t.leg1.delayMin > rule.walk+rule.buffer ? at : undefined),
     fog:old.fog ?? (t.state !== 'CLEAR' ? at : undefined),
-    notice:raised ? t : old.previous===t.state ? old.notice : undefined,
+    notice:previous && previous !== t.state ? { ...t, previousState:previous } : old.notice,
     previous:t.state,
   }
 }
