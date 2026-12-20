@@ -1,6 +1,6 @@
 # Fog Mode backend
 
-Fog Mode estimates connection risk at a selected Indian railway interchange with **simulated reports**. The AWS demo uses EventBridge Scheduler, Lambda, DynamoDB and SNS. L3, L4 and L5 are synthetic services at +35, +70 and +120 minutes from the rider's planned L2 departure. The probabilities, walking times and intermediate stop distances are illustrative. Confirm actual travel options with station staff or official announcements.
+Fog Mode estimates connection risk at a selected Indian railway interchange with **simulated reports**. The end-to-end demo is **Belagavi (BGM) → Hubballi (UBL) → KSR Bengaluru (SBC)**. The AWS demo uses EventBridge Scheduler, Lambda, DynamoDB and SNS. Only this exact corridor has mapped track, seeded station transfer data and synthetic later services L3, L4 and L5 at +35, +70 and +120 minutes from the rider's planned L2 departure. The probabilities, walking times and intermediate stop distances are illustrative, not calibrated forecasts. Confirm actual travel options with station staff or official announcements.
 
 No RailRadar key is needed. The root `FEED_MODE` example is a placeholder. Changing it has no effect.
 
@@ -18,7 +18,7 @@ sam validate --lint --region ap-south-1
 sam build
 ```
 
-Moto tests use local AWS substitutes and send no email. For a browser rehearsal, see the [web instructions](../web/README.md). With `sam local start-api --port 3001`, only `GET /trip-state/mock` works without tables. That endpoint serves the [contract example](contract/trip-state.example.json).
+The [Backend checks workflow](../.github/workflows/backend.yml) installs the developer requirements and runs pytest on pushes and pull requests affecting `backend/**` or the workflow itself; it can also be run manually. Moto tests use local AWS substitutes and send no email. For a browser rehearsal, see the [web instructions](../web/README.md). With `sam local start-api --port 3001`, only `GET /trip-state/mock` works without tables. That endpoint serves the [contract example](contract/trip-state.example.json).
 
 ## Trip contract
 
@@ -44,7 +44,7 @@ Lambda loads the compact `src/stations.json` lookup once per execution environme
 | `POST /sim/freeze` | Send `tripId` and a boolean `freeze`. The last report ages until resumed. |
 | `POST /sim/reset` | Send `tripId`. Replays the original arrival and departure offsets from now, renews expiration and clears delays, streaks and alert history, even after arrival. |
 
-Amber requires two qualifying observations at least 60 seconds apart. An increase above the last published severity bypasses the 300-second cooldown. Changes in recommended services at the same severity wait. A report becomes stale at five minutes. The model increases uncertainty as the report ages and counts remaining simulated stops from the last position. Red exit probabilities are 40% for normal, 35% for luggage and 30% for step-free.
+Amber requires two qualifying observations at least 60 seconds apart. Any change from the last published severity bypasses the 300-second cooldown: escalations warn the rider, Red → Amber tells them to remain prepared, and a return to Clear sends a recovery notice. Changes in recommended services at the same non-Clear severity wait. Reset intentionally clears alert history; use a negative delay or the Recover button, not Reset, to demonstrate recovery. A report becomes stale at five minutes. The model increases uncertainty as the report ages and counts remaining simulated stops from the last position. Red exit probabilities are 40% for normal, 35% for luggage and 30% for step-free.
 
 ## Deploy and seed
 
@@ -55,9 +55,14 @@ export AWS_DEFAULT_REGION=ap-south-1
 export DEPLOY_PROFILE=fog-deploy
 aws sso login --profile "$DEPLOY_PROFILE"
 : "${DEMO_OPERATOR_ARN:?Set the trusted IAM role ARN}"
+# Optional: approve a new demo recipient without writing the raw address in this file.
+# export ALERT_EMAIL_HASHES="$(python -c 'import getpass, hashlib; print(hashlib.sha256(getpass.getpass("Approved demo email: ").strip().lower().encode("utf-8")).hexdigest())')"
+# For several recipients, set ALERT_EMAIL_HASHES to comma-separated SHA-256 digests.
+# Preserve the full approved list on updates; empty disables NEW confirmations.
 sam deploy --stack-name fog-mode-dev --region "$AWS_DEFAULT_REGION" \
   --profile "$DEPLOY_PROFILE" --resolve-s3 --capabilities CAPABILITY_IAM \
   --parameter-overrides SchedulerState=ENABLED DemoOperatorArn="$DEMO_OPERATOR_ARN" \
+    AlertEmailHashes="${ALERT_EMAIL_HASHES:-}" \
   --no-fail-on-empty-changeset
 stack_output() {
   aws cloudformation describe-stacks --stack-name fog-mode-dev --region "$AWS_DEFAULT_REGION" \
@@ -68,7 +73,7 @@ cat .aws-sam/seed-result.json
 export API_URL="$(stack_output ApiUrl)"
 ```
 
-Check that seeding returned three stations and four services. The schedule defaults to enabled and ticks every minute. The poller queries the `DueTrips` index for simulated trips due by the current time, checks their latest versions and evaluates them in-process. A trip is due every five minutes when far away and every minute within 25 minutes of arrival. Completed and expired trips leave the index. The poller runs at most once concurrently. Tables use on-demand billing, trip and feed items have TTLs, and Lambda logs have seven-day retention.
+Check that seeding returned three stations and four services. The schedule defaults to enabled and ticks every minute. The poller queries eight `simulated#0`–`simulated#7` logical partitions of the `DueTrips` index (plus the legacy `simulated` key, whose active trips migrate as they are updated). It rotates the first shard each minute, paginates due items, checks their latest versions and evaluates them in-process. A trip is due every five minutes when far away and every minute within 25 minutes of arrival. Completed and expired trips leave the index. The poller runs at most once concurrently. Tables use on-demand billing, trip and feed items have TTLs, and Lambda logs have seven-day retention.
 
 The poller takes a conditional 45-second lease in FeedCache. A normal exit releases it immediately. It also recovers from a 30-second Lambda timeout before the next tick. The lease works on low-quota accounts. Where [Lambda reservations are available](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html), set `ReservePollerConcurrency=true` to reserve one Lambda slot as well.
 
@@ -93,12 +98,12 @@ python scripts/cloud_proxy.py --api-url "$API_URL"
 
 If port 5174 is in use, pass `--web-port 5175` to the proxy and use `npm run dev -- --mode cloud --port 5175` in `web`. The proxy accepts browser origins only on the selected loopback port.
 
-For email, enter your address in the browser or set `ALERT_EMAIL` for the terminal demo. Confirm the first SNS subscription in your inbox. If you already confirmed that address on this topic, subsequent trips update its filter. Only SNS stores the address. Each message has a `tripId` attribute, and each subscription matches only the associated trip IDs. Expired IDs are pruned when the same email is used again. A pending subscription must be confirmed before a second trip can be added. [AWS documents up to 15 minutes for filter changes](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html). Set up the trip in advance and use Reset for repeat runs. The app publishes alerts immediately on escalation. Email delivery timing depends on SNS.
+For email, enter a preapproved address in the browser or set `ALERT_EMAIL` for the terminal demo. `AlertEmailHashes` accepts comma-separated SHA-256 hashes of lowercase addresses. New, unapproved recipients get an on-screen-only trip with `emailStatus: unavailable`; no confirmation is sent. Confirm the first SNS subscription in your inbox. Trips created while the confirmation is pending succeed with `emailStatus: pending`, and the poller links them after confirmation. Already confirmed addresses reuse their subscription and update its filter. SNS stores the raw address; pending trips store only its digest. Each message has a `tripId` attribute, and each subscription matches only the associated trip IDs. Expired IDs are pruned when the same email is used again. [AWS documents up to 15 minutes for filter changes](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html). Set up the trip in advance and use Reset for repeat runs. The app publishes alerts immediately on escalation or de-escalation; actual delivery timing depends on SNS.
 
-For the default normal trip, add 12 minutes and wait for the scheduled second reading. After Amber, add 15 minutes. Red should appear immediately. To demonstrate silence, reset and freeze the feed. Check the stale warning at five minutes and follow the rising risk.
+For the default normal trip on the BGM → UBL → SBC route, add 12 minutes and wait for the scheduled second reading. After Amber, add 15 minutes. Red should appear immediately. Click **Recover 27 min** (or apply `addMinutes: -27`) to remove the simulated delay, then show the lower-risk state and recovery email when the relevant threshold is crossed. To demonstrate silence, reset and freeze the feed. Check the stale warning at five minutes and follow the rising risk.
 
 ## Limits and cleanup
 
-The signing proxy is for one trusted local operator. Public use needs per-user authorization. The shared topic must have no unfiltered subscribers. SNS may deliver a message more than once. A publish exception restores the reservation for retry using the event ID. An abrupt process exit between the conditional write and publish still needs a durable outbox for guaranteed recovery. Concurrent creations for the same address can race on the SNS filter. The single index partition and serial poller are sized for the demo.
+The signing proxy is for one trusted local operator. Public use needs per-user authorization. The shared topic must have no unfiltered subscribers. SNS may deliver a message more than once. A publish exception restores the reservation for retry using the event ID. An abrupt process exit between the conditional write and publish still needs a durable outbox for guaranteed recovery. Concurrent creations for the same address can race on the SNS filter. Eight logical index shards distribute due-trip writes and queries, but the serial poller is still sized for the demo; larger deployments need throughput measurements, bounded batches and parallel work dispatch. IAM and throttling protect this trusted-operator API; production use also needs trip ownership and recipient authorization.
 
 Unsubscribe test addresses and remove the stack after the event when monitoring is no longer needed. Keep local credentials, generated builds and previous archives private. From the repository root, use `python backend/scripts/package_source.py` for a fresh source ZIP after staging any new source files. It includes working copies of tracked files only and excludes environments, caches, builds and local secrets. Never redistribute the original ZIP.
