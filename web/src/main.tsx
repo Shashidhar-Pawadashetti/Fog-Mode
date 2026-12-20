@@ -4,6 +4,8 @@ import Fuse from 'fuse.js'
 import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronUp, MapPin, Moon, Route, Search, Sun, TrainFront, X } from 'lucide-react'
 import { useJourney } from './journey/store'
 import { JourneyPanel } from './journey/JourneyPanel'
+import { initial,stop } from './api/watch'
+import { Notice } from './journey/Notice'
 import { isMock, mockService, tripId } from './api/service'
 import { aliases, keyStops, title, useRail, type Network, type Station } from './rail'
 import '@fontsource-variable/manrope'
@@ -106,7 +108,7 @@ function App() {
   const loading = useJourney(s => s.loading)
   const view = useJourney(s => s.view)
   const station = useRail(s => s.selected)
-  const feed = loading ? 'Connecting' : !trip ? 'Trip unavailable' : isMock || trip.mode === 'simulated' ? 'Simulated' : 'Live'
+  const feed = loading ? 'Connecting' : !trip ? 'Plan a trip' : isMock || trip.mode === 'simulated' ? 'Simulated' : 'Live'
   useEffect(() => {
     fetch('/data/stations.json').then(r => {
       if (!r.ok) throw Error('Station data unavailable')
@@ -115,7 +117,8 @@ function App() {
       if (!data.stations?.length) throw Error('No stations')
       setNetwork(data)
     }).catch(() => setFailed(true))
-    void useJourney.getState().load()
+    if(isMock) void useJourney.getState().load()
+    else {void initial();return stop}
   }, [])
   return <div className="app" data-theme={dark ? 'dark' : 'light'}>
     <header className="flex items-center justify-between">
@@ -141,6 +144,7 @@ function App() {
       </div>
     </header>
     <main className="relative flex-1 min-h-0">
+      {!isMock && <Notice/>}
       {network ? <>
         <Suspense fallback={<div className="loading">Loading map…</div>}><RailMap network={network}/></Suspense>
         {demo ? null : view === 'corridor' || station ? <Corridor network={network}/> : <JourneyPanel network={network}/>}

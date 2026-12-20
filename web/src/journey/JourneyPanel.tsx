@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from 'react'
 import { ArrowRight, ChevronDown, ChevronUp, Clock3, Pencil, Radio, Route, TrainFront } from 'lucide-react'
 import type { RiskState, TripState } from '../api/contract'
+import { initial,stop } from '../api/watch'
+import { plannerSeed } from '../api/service'
 import { LocalControls } from './LocalControls'
 import { isMock, integration } from '../api/service'
 import { useRail, type Network } from '../rail'
@@ -108,6 +110,7 @@ function Monitor({ trip, plan, network }: { trip: TripState; plan: Plan; network
       <span>Required<b>{mins(required)}</b></span>
       <span>Margin<b>{t.departed ? 'Closed' : (Math.round(margin)>0 ? '+' : '')+mins(margin)}</b></span>
     </div>
+    <p className="hint">Static baseline · The margin uses fixed walking and buffer times. The backend estimates risk separately.</p>
     <p className="hint">{t.departed ? 'The onward train has departed.' : margin < 0 ? 'The current window is shorter than your transfer allowance.' : 'Your transfer allowance fits the current window.'}</p>
     <div className="last-report"><Radio size={14}/> L1 report {time(t.reported,true)} · {t.frozen ? 'Frozen · ' : ''}{Math.max(0,Math.floor(t.now-t.reported))}s ago</div>
     <div className="last-report"><Radio size={14}/> L2 report {time(t.secondReported,true)} · {t.secondFrozen ? 'Frozen · ' : ''}{Math.max(0,Math.floor(t.now-t.secondReported))}s ago</div>
@@ -134,11 +137,12 @@ function ExistingTrip({ trip }: { trip: TripState }) {
     <h4>{trip.interchange.station} · IST</h4>
     <p>{trip.leg1.train} arrives {time(trip.leg1.etaEpoch)} · {difference(trip.leg1.delayMin*60)}</p>
     <p>{trip.leg2.train} departs {time(trip.leg2.depEpoch)} · PL {trip.leg2.platform}</p>
-    <p className="hint">Last report {time(trip.leg1.lastReportEpoch,true)}. {integration ? 'Backend distances use test data.' : 'Existing API trip.'}</p>
+    <p className="hint">Last report {time(trip.leg1.lastReportEpoch,true)}. Dashed L1 indicates an estimated or stale fix. The blue track shows possible travel at up to 105 km/h. {integration ? 'Backend distances use test data.' : 'HTTP trip.'}</p>
     <h4>Next services</h4>
     {trip.nextServices.map(s => <p key={s.train+s.depEpoch}>{s.train} · {time(s.depEpoch)} · PL {s.platform}</p>)}
     {!trip.nextServices.length && <p>No alternatives reported.</p>}
-    {integration ? <LocalControls trip={trip}/> : <button className="quiet" onClick={() => void useJourney.getState().load()}>Refresh trip</button>}
+    <LocalControls trip={trip}/>
+    <button className="quiet" onClick={()=>{stop();useJourney.setState({trip:undefined,plan:undefined,editing:true})}}>Plan another journey</button>
   </div>
 }
 
@@ -149,7 +153,7 @@ export function JourneyPanel({ network }: { network: Network }) {
   const plan = useJourney(s => s.plan)
   const editing = useJourney(s => s.editing)
   const collapsed = useJourney(s => s.collapsed)
-  const monitoring = !isMock || (plan && !editing)
+  const monitoring = isMock ? plan && !editing : !!trip
   const heading = monitoring ? 'Connection monitor' : 'Plan your journey'
   return <aside className={'panel journey '+(collapsed ? 'folded':'')} aria-label="Journey panel">
     <button className="j-head" aria-expanded={!collapsed} onClick={() => useJourney.setState({collapsed:!collapsed})}>
@@ -160,8 +164,9 @@ export function JourneyPanel({ network }: { network: Network }) {
     </button>
     <div className="j-content" hidden={collapsed}>
       {loading ? <p className="j-body" role="status">Loading journey…</p> :
+        !isMock && !error && !trip ? <Planner network={network} trip={plannerSeed}/> :
         error || !trip ? <div className="j-body" role="alert">{error || 'No trip available.'}
-          <button className="quiet" onClick={() => void useJourney.getState().load()}>Retry</button></div> :
+          <button className="quiet" onClick={() => void (isMock ? useJourney.getState().load() : initial())}>Retry</button></div> :
         !isMock ? <ExistingTrip trip={trip}/> :
         plan && !editing ? <Monitor network={network} plan={plan} trip={trip}/> :
         <Planner network={network} trip={trip}/>}

@@ -1,5 +1,5 @@
 import type { RiderProfile } from './contract'
-import { checkedFetch } from './service'
+import { checkedFetch, apiBase } from './service'
 import { tripSchema } from './contract'
 
 export function requestFor(profile: RiderProfile, now: number, arrivalMin = 10, gapMin = 20) {
@@ -15,9 +15,13 @@ export function requestFor(profile: RiderProfile, now: number, arrivalMin = 10, 
 }
 
 export async function createTrip(profile: RiderProfile, arrival: number, gap: number) {
-  const response = await checkedFetch('/api/create-trip', {
+  return submit(requestFor(profile, Math.floor(Date.now()/1000), arrival, gap))
+}
+
+export async function submit(payload: ReturnType<typeof requestFor>) {
+  const response = await checkedFetch(apiBase+'/create-trip', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(requestFor(profile, Math.floor(Date.now()/1000), arrival, gap)),
+    body: JSON.stringify(payload),
   })
   return tripSchema.parse(await response.json())
 }

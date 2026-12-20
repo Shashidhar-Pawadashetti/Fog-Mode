@@ -3,6 +3,8 @@ import amber from '../../mocks/amber.json'
 import red from '../../mocks/red.json'
 import { riskState, tripSchema, type RiskState, type TripService } from './contract'
 
+// Only the service names and timing shape are used for planning, never display fixture risk in HTTP mode.
+export const plannerSeed = tripSchema.parse(clear)
 const fixtures = { CLEAR: clear, AMBER: amber, RED: red }
 
 export function mockService(initial: RiskState): TripService {
@@ -43,7 +45,7 @@ export function httpService(template = '', base = ''): TripService {
       return trip
     },
     async simulate(action, request) {
-      if (!base) throw new Error('Configure VITE_API_BASE_URL')
+      if (!base && template.startsWith('http')) throw new Error('Configure VITE_API_BASE_URL')
       await checkedFetch(base.replace(/\/$/, '') + '/sim/' + action, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -56,7 +58,8 @@ export function httpService(template = '', base = ''): TripService {
 const env = import.meta.env
 export const integration = env.MODE === 'integration'
 export const isMock = !integration && env.VITE_DATA_SOURCE !== 'http'
-export const tripId = integration ? 'mock' : env.VITE_TRIP_ID || 't1'
+export const apiBase = integration ? '/api' : (env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+export const tripId = integration ? 'mock' : env.VITE_TRIP_ID || (isMock ? 't1' : '')
 export const trips = isMock
   ? mockService(riskState.catch('CLEAR').parse(env.VITE_MOCK_STATE))
-  : integration ? httpService('/api/trip-state/{tripId}', '/api') : httpService(env.VITE_TRIP_STATE_URL, env.VITE_API_BASE_URL)
+  : integration ? httpService('/api/trip-state/{tripId}', '/api') : httpService(env.VITE_TRIP_STATE_URL || apiBase + '/trip-state/{tripId}', apiBase)

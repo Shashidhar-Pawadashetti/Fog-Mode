@@ -1,0 +1,104 @@
+import { create } from 'zustand'
+import type { TripState, RiderProfile } from './contract'
+import { trips, tripId } from './service'
+import { useJourney } from '../journey/store'
+import { profiles } from '../journey/plan'
+
+export const thresholds = {normal:[25,60], luggage:[22,55], 'step-free':[20,50]}
+const rank = { CLEAR:0, AMBER:1, RED:2 }
+export interface Trace {
+  samples: { at:number; risk:number }[]
+  baseline?:number
+  fog?:number
+  notice?:TripState
+  previous?:TripState['state']
+}
+export function record(old:Trace,t:TripState,profile:RiderProfile,at=Date.now()):Trace {
+  const rule = profiles[profile]
+  const raised = old.previous !== undefined && rank[t.state] > rank[old.previous]
+  return {
+    samples:[...old.samples.slice(-119),{at,risk:Math.round(t.pMiss*10000)/100}],
+    baseline:old.baseline ?? (t.leg1.delayMin > rule.walk+rule.buffer ? at : undefined),
+    fog:old.fog ?? (t.state !== 'CLEAR' ? at : undefined),
+    notice:raised ? t : old.previous===t.state ? old.notice : undefined,
+    previous:t.state,
+  }
+}
+interface Watch {
+  trace:Trace
+  busy:boolean
+  problem:string
+  frozen:boolean
+}
+export const useWatch=create<Watch>(()=>({trace:{samples:[]},busy:false,problem:'',frozen:false}))
+let sequence=0
+let controller:AbortController|undefined
+let current=''
+let timer:ReturnType<typeof setTimeout>|undefined
+function cancel(){
+  clearTimeout(timer)
+  controller?.abort()
+  return ++sequence
+}
+function publish(t:TripState,reset=false){
+  const journey=useJourney.getState()
+  useWatch.setState({trace:record(reset?{samples:[]}:useWatch.getState().trace,t,journey.rider), problem:''})
+  useJourney.setState({trip:t,loading:false,error:undefined})
+}
+export function follow(t:TripState, id=t.tripId){
+  cancel()
+  current=id
+  useWatch.setState({busy:false,frozen:false})
+  publish(t,true)
+  timer=setTimeout(refresh,4000)
+}
+export function stop(){
+  cancel()
+  current=''
+  useWatch.setState({trace:{samples:[]},problem:'',busy:false,frozen:false})
+}
+export function refresh(){ return command('read') }
+export async function command(action:'read'|'delay'|'reset'|'freeze',minutes=0){
+  if (!current || useWatch.getState().busy) return
+  const token=cancel()
+  const tripId=current
+  controller=new AbortController()
+  const freeze=!useWatch.getState().frozen
+  let reset=false
+  try{
+    if(action!=='read'){
+      useWatch.setState({busy:true,problem:''})
+      if(action==='delay') await trips.simulate(action,{tripId,addMinutes:minutes})
+      if(action==='freeze') await trips.simulate(action,{tripId,freeze})
+      if(action==='reset') await trips.simulate(action,{tripId})
+      if(token!==sequence)return
+      reset=action==='reset'
+      if(reset) useWatch.setState({frozen:false,trace:{samples:[]}})
+      if(action==='freeze') useWatch.setState({frozen:freeze})
+    }
+    const t=await trips.getState(tripId,controller.signal)
+    if(token===sequence)publish(t,reset)
+  }catch{
+    if(token===sequence)useWatch.setState({problem:action==='read'?'Update failed. Showing last reading.':'Could not confirm command. Check state before repeating.'})
+  }finally{
+    if(token===sequence){
+      useWatch.setState({busy:false})
+      timer=setTimeout(refresh,4000)
+    }
+  }
+}
+export async function initial(){
+  stop()
+  if(!tripId){useJourney.setState({loading:false,editing:true});return}
+  // Existing snapshots omit riderProfile. Default to normal unless configured.
+  const rider=import.meta.env.VITE_RIDER_PROFILE
+  useJourney.setState({rider:rider==='luggage'||rider==='step-free'?rider:'normal'})
+  const token=sequence
+  useJourney.setState({loading:true,error:undefined})
+  try{
+    const t=await trips.getState(tripId)
+    if(token===sequence)follow(t,tripId)
+  }catch{
+    if(token===sequence)useJourney.setState({loading:false,error:'Could not load trip. Check the API connection.'})
+  }
+}

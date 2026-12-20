@@ -1,3 +1,8 @@
+import { isMock } from '../api/service'
+import { follow } from '../api/watch'
+import { submit } from '../api/create'
+import { schedule } from '../sim/motion'
+import { isoDate,time,startEpoch } from './plan'
 import { useState } from 'react'
 import { ArrowRight, Backpack, Check, ChevronDown, Accessibility, PersonStanding } from 'lucide-react'
 import type { RiderProfile, TripState } from '../api/contract'
@@ -62,14 +67,21 @@ export function Profiles({ value, change }: { value: RiderProfile; change: (p: R
         </button>
       })}
     </div>
-    <p className="hint"><b>{profile.walk} min walk + {profile.buffer} min buffer</b> · Demo allowance<br/>{profile.note}</p>
+    <p className="hint"><b>{profile.walk} min walk + {profile.buffer} min buffer</b> · Static baseline only. Backend risk uses a probabilistic model.<br/>{profile.note}</p>
   </div>
 }
 
 export function Planner({ network, trip }: { network: Network; trip: TripState }) {
   const active = useJourney(s => s.plan)
   const rider = useJourney(s => s.rider)
-  const [draft, setDraft] = useState<Plan>(() => active ? { ...active, profile: rider } : defaultPlan(trip))
+  const [busy,setBusy]=useState(false)
+  const [gap,setGap]=useState(20)
+  const [draft, setDraft] = useState<Plan>(() => {
+    if (active) return {...active,profile:rider}
+    const p=defaultPlan(trip)
+    const next=Date.now()/1000+300
+    return isMock?p:{...p,profile:rider,date:isoDate(next),time:time(next)}
+  })
   const [error, setError] = useState('')
   function update<K extends keyof Plan>(key: K, value: Plan[K]) {
     setDraft(prev => ({ ...prev, [key]: value }))
@@ -77,12 +89,32 @@ export function Planner({ network, trip }: { network: Network; trip: TripState }
   }
   const stops = (codes: string[]) => codes.map(c => network.stations.find(s => s.code === c))
     .filter((s): s is Station => s?.km != null)
-  return <form className="planner" noValidate onSubmit={e => {
+  return <form className="planner" noValidate onSubmit={async e => {
     e.preventDefault()
     const message = validate(draft,network,trip)
     if (message) setError(message)
-    else useJourney.getState().monitor(draft)
+    else if(isMock) useJourney.getState().monitor(draft)
+    else if(!busy){
+      setBusy(true)
+      try{
+        const hub=network.stations.find(s=>s.code==='UBL')!.km!
+        const run=schedule(network,{...trip,interchange:{...trip.interchange,distanceKm:hub}},false,draft)[0]
+        const arrival=startEpoch(draft)+run.stops.at(-1)!.arrival
+        const remaining=arrival-Date.now()/1000
+        if(remaining<=0 || remaining>86400 || !Number.isInteger(gap) || gap<1 || gap>360){
+          setError('Choose an arrival at Hubballi within the next 24 hours and a transfer of 1–360 minutes.')
+          return
+        }
+        const created=await submit({leg1:{train:draft.first,scheduledArrivalEpoch:arrival},
+          leg2:{train:draft.second,scheduledDepartureEpoch:arrival+gap*60,platform:'3'},
+          interchangeId:draft.via,riderProfile:draft.profile})
+        useJourney.getState().monitor(draft)
+        follow(created)
+      }catch{setError('Trip creation failed. Check the API and schedule, then retry.')}
+      finally{setBusy(false)}
+    }
   }}>
+    <fieldset disabled={busy}>
     <div className="plan-stops">
       <StationField label="Origin" code={draft.origin} options={stops(inbound.slice(0,-1))} change={v => update('origin',v)}/>
       <StationField label="Interchange" code={draft.via} options={stops(['UBL'])} change={v => update('via',v)}/>
@@ -98,12 +130,14 @@ export function Planner({ network, trip }: { network: Network; trip: TripState }
       <label>Travel date<input type="date" min={today()} value={draft.date} onChange={e => update('date',e.target.value)}/></label>
       <label>Departure · IST<input type="time" value={draft.time} onChange={e => update('time',e.target.value)}/></label>
     </div>
+    {!isMock && <label>Transfer at Hubballi in minutes<input type="number" min="1" max="360" value={gap} onChange={e=>setGap(+e.target.value)}/></label>}
     <h4>Rider profile</h4>
     <Profiles value={draft.profile} change={p => update('profile',p)}/>
     <div className="submit-area">
       {error && <p role="alert">{error}</p>}
-      <button className="primary" type="submit">Start monitoring <ArrowRight size={17}/></button>
+      <button className="primary" type="submit">{busy?'Creating trip…':error?'Retry':'Start monitoring'} <ArrowRight size={17}/></button>
     </div>
     {active && <button type="button" className="quiet" onClick={() => useJourney.setState({ editing:false })}>Keep current journey</button>}
+    </fieldset>
   </form>
 }
