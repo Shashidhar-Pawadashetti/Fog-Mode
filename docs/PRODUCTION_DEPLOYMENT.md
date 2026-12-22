@@ -69,6 +69,27 @@ An empty event is safe to try in PowerShell or Bash with `echo '{}' | python src
 
 Exit code 1 flags missing, malformed, untrusted or ambiguous identity, different source types or a repeated owner across the pair. Exit code 0 means the sample passed the structural checks. The diagnostic evaluates ambiguity even if the demo allows it. One sample cannot establish uniqueness, and the diagnostic cannot verify authentication, signatures or gateway configuration.
 
+## Capture the deployed configuration before a release
+
+For a separately authorized release, use the [read-only inventory script](../backend/scripts/export_release.py) from the repository root with the backend environment activated. The external operator must first verify the shared HTTP Basic challenge, static paths listed above and actual API prefix against the active gateway configuration. Use `/` instead of `/api` for an unprefixed build. Stop if these settings differ from the supported layouts.
+
+Use a read-only role with CloudFormation `DescribeStacks` and `DescribeStackResource` on the target stack and API Gateway GET access to its dev stage and deployment summary. Set `STACK_NAME` and `AWS_REGION` to the reviewed target. Keep shell tracing and SDK debug logging off. Write a new file outside the repository.
+
+```bash
+(
+  set -euC
+  umask 077
+  python backend/scripts/export_release.py --stack "$STACK_NAME" --region "$AWS_REGION" \
+    --public-prefix /api --confirm-basic-and-static-paths > "$HOME/fog-release-$(date -u +%Y%m%dT%H%M%SZ).json"
+)
+```
+
+Accept a snapshot only after a zero exit and a nonempty result. The script reads the active `dev` deployment using the [deployed API summary](https://docs.aws.amazon.com/apigateway/latest/api/API_GetDeployment.html). It records method, path, authorization type and key requirement. Public paths are expected mappings based on the operator's confirmation. External hosting is outside SAM. An unrecognized route, authorizer or active canary stops the export. Verify that the inventory covers the intended routes, including the three actions under `/sim/{action}`.
+
+Only reviewed switches, quotas, billing period, cooldown, thresholds and retention values are exported. Other parameters are counted and withheld. The file excludes stage variables, role names, ARNs, allowlists, secret references, resolved values, response headers and integration details. Never save raw SDK responses. Retain the snapshot with the matching frontend artifact, backend package, template revision, account/region record and external gateway release revision in the restricted release archive.
+
+For rollback compare a fresh inventory with the saved one, restore the prior approved artifacts and routing revision together, and recover withheld settings through the existing protected configuration process. An omitted setting must never be replaced by an empty default. A deployment ID alone cannot restore the application. Repeat the inventory and compare routes, auth and parameters after restoration, allowing for a new deployment ID and capture timestamp.
+
 ## Manual release procedure
 
 These steps apply to a separately approved release. Documentation and smoke-script changes alone require no deployment.
