@@ -18,7 +18,7 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
   const draft = useJourney(s => s.routeDraft)
   const choose = useJourney(s => s.chooseStation)
   const route = draft ?? trip?.route ?? demoRoute
-  const { busy: updating, problem, frozen } = useWatch()
+  const { busy: updating, problem, frozen, patchy } = useWatch()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [profile, setProfile] = useState<RiderProfile>('normal')
@@ -41,9 +41,9 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
     }
   }
 
-  function update(action: 'freeze' | 'delay' | 'reset', minutes = 0) {
+  function update(action: 'freeze' | 'patchy' | 'delay' | 'reset', minutes = 0, leg: 'L1' | 'L2' = 'L1') {
     if (!trip) return
-    void command(action, minutes)
+    void command(action, minutes, leg)
   }
 
   return <>
@@ -62,11 +62,19 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
         <button disabled={frozen || (trip.leg1.delayMin ?? 0) <= 0} onClick={() => update('delay', -Math.min(120, trip.mode === 'hybrid' ? (trip.leg1.overlayDelayMin ?? 0) : (trip.leg1.delayMin ?? 0)))}>
           Recover {Math.min(120, trip.mode === 'hybrid' ? (trip.leg1.overlayDelayMin ?? 0) : (trip.leg1.delayMin ?? 0))} min
         </button>
-        {trip.mode === 'simulated' && <><button onClick={() => update('freeze')}>{frozen ? 'Resume' : 'Freeze'}</button>
-        <button onClick={() => update('reset')}>Reset</button></>}
+        {trip.mode === 'simulated' && <>
+          <button onClick={() => update('delay', 15, 'L2')}>L2 +15 min</button>
+          <button disabled={(trip.leg2.delayMin ?? 0) <= 0} onClick={() => update('delay', -Math.min(120, trip.leg2.delayMin ?? 0), 'L2')}>
+            {(trip.leg2.delayMin ?? 0) > 0 ? `Recover L2 ${Math.min(120, trip.leg2.delayMin ?? 0)} min` : 'Recover L2'}
+          </button>
+          <button onClick={() => update('freeze')}>{frozen ? 'Resume' : 'Freeze'}</button>
+          <button aria-pressed={patchy} onClick={() => update('patchy')}>{patchy ? 'Stop patchy' : 'Patchy updates'}</button>
+          <button onClick={() => update('reset')}>Reset</button>
+        </>}
         <button onClick={() => void refresh()}>{problem ? 'Retry' : 'Refresh'}</button>
       </div>
-      <p className="hint">{trip.mode === 'hybrid' ? 'Added delay is simulated, not a change to the provider report.' : problem || (frozen ? 'Feed frozen. Resume to apply delays.' : 'Amber needs two readings at least a minute apart. Red can appear immediately. Refresh only reads state.')}</p>
+      <p className="hint">{trip.mode === 'hybrid' ? 'Added delay is simulated, not a change to the provider report.' : problem || (frozen ? 'Feed frozen. Resume to apply L1 delays.' : patchy ? 'Patchy updates on (35% chance a report is dropped). Refresh only reads state.' : 'Amber needs two readings at least a minute apart. Red can appear immediately. Refresh only reads state.')}</p>
+      {trip.mode === 'simulated' && (trip.leg2.delayMin ?? 0) > 0 && <p className="hint">Simulated onward L2 delay: +{trip.leg2.delayMin} min.</p>}
     </>}
     {(trip?.mode === 'live' || trip?.mode === 'replay') && <button onClick={() => void refresh()}>Refresh snapshot</button>}
     <details open={!trip || !!draft}>

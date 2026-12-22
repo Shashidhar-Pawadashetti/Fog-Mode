@@ -1,10 +1,15 @@
-"""Deterministic demo feed; no real-world telemetry."""
+"""Deterministic-by-default demo feed with optional patchy drops; no real-world telemetry."""
+import random
 import uuid
+
+PATCHY_DROP_PROB = 0.35
 
 
 class SimulatedFeed:
-    def report(self, trip, t, station, existing):
+    def report(self, trip, t, station, existing, rng=None):
         if trip["frozen"] and existing:
+            return existing
+        if trip.get("patchy") and existing and (rng or random).random() < PATCHY_DROP_PROB:
             return existing
         arrival = int(trip["leg1"]["scheduledArrivalEpoch"]) + int(trip["simDelayMin"]) * 60
         duration = max(60, arrival - int(trip["createdAt"]))

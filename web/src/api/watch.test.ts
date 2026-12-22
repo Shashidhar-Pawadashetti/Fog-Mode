@@ -1,5 +1,5 @@
 import { it,expect,vi,afterEach } from 'vitest'
-import { follow,refresh,stop,useWatch } from './watch'
+import { command,follow,refresh,stop,useWatch } from './watch'
 import { trips,TripApiError } from './service'
 import { useJourney } from '../journey/store'
 import { record,thresholds,type Trace } from './watch'
@@ -89,4 +89,27 @@ it('shows an immediate Red warning when the first inbound report arrives before 
   const outage = record(alerted, pending, 'normal')
   expect(outage.notice).toBeUndefined()
   expect(record(outage, red, 'normal').notice).toBeUndefined()
+})
+
+it('sends L2 delay, toggles patchy independently of freeze, syncs simulation state and resets', async () => {
+  vi.useFakeTimers()
+  const simSpy = vi.spyOn(trips, 'simulate').mockResolvedValue()
+  const readSpy = vi.spyOn(trips, 'getState')
+    .mockResolvedValueOnce({ ...t, simulation: { frozen: false, patchy: true } })
+    .mockResolvedValueOnce({ ...t, simulation: { frozen: true, patchy: true } })
+    .mockResolvedValueOnce({ ...t, leg2: { ...t.leg2, delayMin: 15 }, simulation: { frozen: true, patchy: true } })
+    .mockResolvedValueOnce({ ...t, leg2: { ...t.leg2, delayMin: 0 }, simulation: { frozen: false, patchy: false } })
+  follow({ ...t, simulation: { frozen: false, patchy: false } })
+  await command('patchy')
+  expect(simSpy).toHaveBeenNthCalledWith(1, 'freeze', { tripId: t.tripId, freeze: false, patchy: true })
+  expect(useWatch.getState()).toMatchObject({ frozen: false, patchy: true })
+  await command('freeze')
+  expect(simSpy).toHaveBeenNthCalledWith(2, 'freeze', { tripId: t.tripId, freeze: true })
+  expect(useWatch.getState()).toMatchObject({ frozen: true, patchy: true })
+  await command('delay', 15, 'L2')
+  expect(simSpy).toHaveBeenNthCalledWith(3, 'delay', { tripId: t.tripId, addMinutes: 15, leg: 'L2' })
+  await command('reset')
+  expect(simSpy).toHaveBeenNthCalledWith(4, 'reset', { tripId: t.tripId })
+  expect(useWatch.getState()).toMatchObject({ frozen: false, patchy: false })
+  expect(readSpy).toHaveBeenCalledTimes(4)
 })

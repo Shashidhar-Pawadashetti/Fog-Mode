@@ -72,9 +72,9 @@ Lambda loads the compact `src/stations.json` lookup once per execution environme
 | Operation | Effect |
 | --- | --- |
 | `GET /trip-state/{tripId}` | Returns the snapshot with age and `dataStale`. Reading a snapshot does not advance the simulation. |
-| `POST /sim/delay` | Send `tripId` and `addMinutes` between -120 and 120. Zero requests another evaluation. |
-| `POST /sim/freeze` | Send `tripId` and a boolean `freeze`. The last report ages until resumed. |
-| `POST /sim/reset` | Send `tripId`. Replays the original arrival and departure offsets from now, renews expiration and clears delays, streaks and alert history, even after arrival and before expiry. |
+| `POST /sim/delay` | Send `tripId`, `addMinutes` between -120 and 120, and optional `leg` (`L1` default, or `L2` on simulated trips only). Zero requests another evaluation. |
+| `POST /sim/freeze` | Send `tripId`, boolean `freeze`, and optional boolean `patchy`. Frozen keeps the last report until resumed. Patchy drops subsequent reports randomly (35% chance) while leaving `patchy` unchanged when omitted. |
+| `POST /sim/reset` | Send `tripId`. Replays the original arrival and departure offsets from now, renews expiration and clears both delays, `freeze`, `patchy`, streaks and alert history, even after arrival and before expiry. |
 
 Amber requires two qualifying observations at least 60 seconds apart. Only escalation above the last published severity bypasses the 300-second cooldown. A Red → Amber risk-decrease or return-to-Clear recovery notice waits until the first eligible evaluation at least 300 seconds after the last publish, if it is still current. Obsolete pending recoveries are discarded if risk rises again, and changes in recommended services at the same non-Clear severity also wait. The displayed risk updates immediately. Reset intentionally clears alert history; use a negative delay or the Recover button, not Reset, to demonstrate recovery. A report becomes stale at five minutes. The model increases uncertainty as the report ages and counts remaining simulated stops from the last position. Red exit probabilities are 40% for normal, 35% for luggage and 30% for step-free.
 

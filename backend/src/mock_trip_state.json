@@ -20,8 +20,13 @@
   "leg2": {
     "train": "L2",
     "depEpoch": 1766201500,
+    "delayMin": 0,
     "platform": "3",
     "positionKm": 142
+  },
+  "simulation": {
+    "frozen": false,
+    "patchy": false
   },
   "nextServices": [
     {

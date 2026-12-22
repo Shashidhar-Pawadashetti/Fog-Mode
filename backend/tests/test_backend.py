@@ -138,6 +138,72 @@ def test_freeze_and_reset(resources):
     assert sim(tid, "reset")["leg1"]["delayMin"] == 0
 
 
+def test_onward_delay_rescues_connection_and_resets(resources, clock):
+    trip = new_trip()
+    tid = trip["tripId"]
+    planned_dep = trip["leg2"]["depEpoch"]
+    assert trip["leg2"]["delayMin"] == 0
+    assert trip["simulation"] == {"frozen": False, "patchy": False}
+    assert sim(tid, "delay", addMinutes=27)["state"] == "RED"
+    rescued = sim(tid, "delay", addMinutes=30, leg="L2")
+    assert rescued["state"] == "CLEAR"
+    assert rescued["leg2"]["delayMin"] == 30
+    assert rescued["leg2"]["depEpoch"] == planned_dep + 1800
+    assert sim(tid, "delay", addMinutes=-60, leg="L2")["leg2"]["delayMin"] == 0
+    assert sim(tid, "delay", addMinutes=120, leg="L2")["leg2"]["delayMin"] == 120
+    assert sim(tid, "delay", addMinutes=90, leg="L2")["leg2"]["delayMin"] == 180
+    for bad in ("L3", "", None, 2):
+        res = app.simulator_handler(event({"tripId": tid, "addMinutes": 5, "leg": bad}, "delay"), None)
+        assert res["statusCode"] == 400
+    reset = sim(tid, "reset")
+    assert reset["leg2"]["delayMin"] == 0
+    assert reset["leg2"]["depEpoch"] == planned_dep
+
+
+def test_patchy_updates_drop_reports_and_reset(resources, clock, monkeypatch):
+    from simulated_feed import PATCHY_DROP_PROB, SimulatedFeed
+    import simulated_feed
+    trip = new_trip()
+    tid = trip["tripId"]
+    # First report is never dropped even if patchy is on.
+    trip_doc = app.trip_by_id(tid)
+    trip_doc["patchy"] = True
+    rng_drop = Mock()
+    rng_drop.random.return_value = PATCHY_DROP_PROB - 0.01
+    first = SimulatedFeed().report(trip_doc, clock[0], app.station_for(trip_doc), {}, rng=rng_drop)
+    assert first["lastReportEpoch"] == clock[0]
+    dropped = SimulatedFeed().report(trip_doc, clock[0] + 60, app.station_for(trip_doc), first, rng=rng_drop)
+    assert dropped is first
+    rng_keep = Mock()
+    rng_keep.random.return_value = PATCHY_DROP_PROB
+    kept = SimulatedFeed().report(trip_doc, clock[0] + 60, app.station_for(trip_doc), first, rng=rng_keep)
+    assert kept is not first and kept["lastReportEpoch"] == clock[0] + 60
+
+    enabled = sim(tid, "freeze", freeze=False, patchy=True)
+    assert enabled["simulation"] == {"frozen": False, "patchy": True}
+    # Omitting patchy leaves the existing flag unchanged.
+    still_patchy = sim(tid, "freeze", freeze=False)
+    assert still_patchy["simulation"] == {"frozen": False, "patchy": True}
+    for bad in ("yes", 1, None):
+        res = app.simulator_handler(event({"tripId": tid, "freeze": False, "patchy": bad}, "freeze"), None)
+        assert res["statusCode"] == 400
+
+    monkeypatch.setattr(simulated_feed.random, "random", lambda: 0.1)
+    before = app.cache_for(app.trip_by_id(tid))
+    clock[0] += 120
+    after_drop = sim(tid, "delay", addMinutes=10)
+    assert app.cache_for(app.trip_by_id(tid)) == before
+    assert after_drop["dataAgeMin"] == 2
+
+    monkeypatch.setattr(simulated_feed.random, "random", lambda: 0.9)
+    after_keep = sim(tid, "delay", addMinutes=0)
+    assert after_keep["leg1"]["delayMin"] == 10
+    assert after_keep["dataAgeMin"] == 0
+
+    reset = sim(tid, "reset")
+    assert reset["simulation"] == {"frozen": False, "patchy": False}
+
+
 def test_reset_after_arrival_rebases_both_legs_and_ttls(resources, clock):
     tid = new_trip()["tripId"]
     for delay in (601, 900):
