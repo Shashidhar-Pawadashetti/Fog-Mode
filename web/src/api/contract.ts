@@ -41,6 +41,7 @@ export const tripSchema = z.object({
     positionIsLive: z.boolean(),
   }),
   leg2: service.extend({
+    destinationDistanceKm: km.optional(),
     positionKm: km.nullable(),
     delayMin: z.number().nullable().optional(),
     departureIsEstimate: z.boolean().optional(),

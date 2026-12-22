@@ -55,11 +55,12 @@ it('matches the mock interchange to Hubballi', async () => {
   }
 })
 
-it('aligns the official timetable anchors with the backend contract and OSM geometry', () => {
+it('keeps timetable anchors separate from the simulated geometry contract', () => {
   const backend = JSON.parse(readFileSync('../backend/contract/trip-state.example.json', 'utf8'))
   expect(stops.filter(s => ['BGM','UBL','SBC'].includes(s.code)).map(s => s.km)).toEqual([0,142,611])
-  expect(backend.interchange.distanceKm).toBe(142)
-  expect(backend.leg2.positionKm).toBe(142)
+  expect(backend.interchange.distanceKm).toBe(stops.find(s => s.code === 'UBL')?.geometryKm)
+  expect(backend.leg2.positionKm).toBe(backend.interchange.distanceKm)
+  expect(backend.leg2.destinationDistanceKm).toBe(geometryTotalKm)
   expect(stops.find(s => s.code === 'UBL')?.geometryKm).toBe(142.107)
   expect(geometryTotalKm).toBe(611.694)
 })
