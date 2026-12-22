@@ -2,3 +2,16 @@
 .env.*
 !.env.example
 *.zip
+
+# Local build output and tool caches
+dist/
+.cache/
+.vite/
+coverage/
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.aws-sam/
