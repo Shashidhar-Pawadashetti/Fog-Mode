@@ -1,6 +1,8 @@
 """Durable alert delivery for the existing standard SNS email topic."""
+import json
 import logging
 import os
+import time
 
 import boto3
 from boto3.dynamodb.conditions import Key
@@ -15,6 +17,23 @@ RETRYABLE = {"InternalError", "InternalFailure", "ServiceUnavailable", "ServiceU
              "RequestLimitExceeded", "ExpiredToken", "ExpiredTokenException"}
 
 
+def emit_metric(name, value=1, unit="Count"):
+    """Emit CloudWatch embedded metrics without a network call or per-trip dimensions."""
+    table_name = os.getenv("ALERT_OUTBOX_TABLE")
+    if not table_name:
+        return
+    definition = {"Namespace": "FogMode/Alerts", "Dimensions": [["OutboxTable"]],
+                  "Metrics": [{"Name": name, "Unit": unit}]}
+    record = {"_aws": {"Timestamp": int(time.time() * 1000), "CloudWatchMetrics": [definition]},
+              "OutboxTable": table_name, name: value}
+    try:
+        # CloudWatch expects a standalone JSON log event, without a logging prefix.
+        print(json.dumps(record))
+    except (OSError, ValueError):
+        # A logging failure must never interrupt a claimed publish.
+        LOG.warning("Alert monitoring output unavailable")
+
+
 def enqueue(trips, trip_put, alert, t):
     """Commit the version-checked trip write and immutable message together."""
     item = {**alert, "status": "PENDING", "attempts": 0, "queue": "open", "dueAt": t,
@@ -24,6 +43,7 @@ def enqueue(trips, trip_put, alert, t):
         {"Put": {"TableName": os.environ["ALERT_OUTBOX_TABLE"], "Item": item,
                  "ConditionExpression": "attribute_not_exists(eventId)"}},
     ])
+    emit_metric("AlertsEnqueued")
 
 
 def transition(outbox, event, status, due=None, **fields):
@@ -42,10 +62,14 @@ def transition(outbox, event, status, due=None, **fields):
         if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
             return
         raise
-    if status in {"FAILED", "UNKNOWN", "PENDING"}:
-        LOG.warning("Alert delivery status=%s attempt=%d", status, item["attempts"])
+    if status in {"FAILED", "UNKNOWN"}:
+        LOG.warning("Alert delivery status=%s attempt=%d eventId=%s", status, item["attempts"], item["eventId"])
+        emit_metric("AlertsFailed" if status == "FAILED" else "AlertsUnknown")
+    elif status == "PENDING":
+        LOG.warning("Alert delivery status=PENDING attempt=%d", item["attempts"])
     elif status == "DELIVERED":
         LOG.info("Alert delivery status=DELIVERED attempt=%d", item["attempts"])
+        emit_metric("AlertsDelivered")
     return item
 
 
@@ -103,6 +127,9 @@ def deliver(outbox, event_id, t):
     if event["status"] == "SENDING":
         transition(outbox, event, "UNKNOWN")
         return
+    # Observe overdue PENDING work before claiming it, even if this attempt fails.
+    if event["status"] == "PENDING" and t > event["dueAt"]:
+        emit_metric("PendingOverdueSeconds", t - int(event["dueAt"]), "Seconds")
     # Disable automatic transport retries. A lost response might hide a
     # successful publish, so only retry connection failures and SNS rejections.
     sns = boto3.client("sns", config=Config(connect_timeout=2, read_timeout=5,
@@ -110,6 +137,8 @@ def deliver(outbox, event_id, t):
     sending = claim(outbox, event, t)
     if not sending:
         return
+    if sending["attempts"] > 1:
+        emit_metric("AlertsRetried")
     try:
         response = sns.publish(
             TopicArn=os.environ["ALERT_TOPIC_ARN"], Subject=event["subject"], Message=event["message"],
@@ -139,13 +168,16 @@ def deliver(outbox, event_id, t):
 def try_delivery(outbox, event_id, t):
     try:
         deliver(outbox, event_id, t)
+        return True
     except (BotoCoreError, ClientError):
         # Never ask a rider to repeat an already committed simulator write.
         # The durable state determines the next safe action on the next tick.
         LOG.error("Alert delivery storage or client failure")
+        return False
 
 
 def drain(outbox, t):
+    complete = True
     params = {"IndexName": "DueAlerts",
               "KeyConditionExpression": Key("queue").eq("open") & Key("dueAt").lte(t)}
     while True:
@@ -156,7 +188,11 @@ def drain(outbox, t):
             LOG.error("Alert delivery index query failed")
             return
         for item in page["Items"]:
-            try_delivery(outbox, item["eventId"], t)
+            if not try_delivery(outbox, item["eventId"], t):
+                complete = False
         if "LastEvaluatedKey" not in page:
+            # A healthy empty queue reports zero. Maximum retains any overdue samples.
+            if complete:
+                emit_metric("PendingOverdueSeconds", 0, "Seconds")
             return
         params["ExclusiveStartKey"] = page["LastEvaluatedKey"]

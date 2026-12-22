@@ -64,6 +64,41 @@ Parameters:
     Type: Number
     Default: 300
     MinValue: 0
+  LogRetentionDays:
+    Type: Number
+    Default: 7
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]
+    Description: Retention in days for all Fog Mode Lambda log groups.
+  PendingOverdueSecondsThreshold:
+    Type: Number
+    Default: 300
+    MinValue: 1
+    Description: Seconds past an alert's next scheduled attempt before alarming.
+  AlertsUnknownThreshold:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: Unknown SNS outcomes in five minutes required to trigger an alarm.
+  AlertsFailedThreshold:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: Terminal alert failures in five minutes required to trigger an alarm.
+  LambdaErrorsThreshold:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: Errors per monitored function in five minutes required to trigger an alarm.
+  LambdaThrottlesThreshold:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: Throttles per function in five minutes required to trigger an alarm.
+  Api5xxThreshold:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: API Gateway server errors in five minutes required to trigger an alarm.
   SchedulerState:
     Type: String
     Default: ENABLED
@@ -76,6 +111,7 @@ Parameters:
 Conditions:
   UserMode: !Not [!Equals [!Ref TrustedProxyRoleName, '']]
   EmailEnabled: !And [!Equals [!Ref EnableEmailAlerts, 'true'], !Not [!Condition UserMode]]
+  MonitorAlertPolling: !And [!Condition EmailEnabled, !Equals [!Ref SchedulerState, ENABLED]]
   UseRailRadar: !Not [!Equals [!Ref FeedMode, simulated]]
   CreateDemoRole: !Not [!Equals [!Ref DemoOperatorArn, '']]
   ReservePollerSlot: !Equals [!Ref ReservePollerConcurrency, 'true']
@@ -261,7 +297,7 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub '/aws/lambda/${PlannerFunction}'
-      RetentionInDays: 7
+      RetentionInDays: !Ref LogRetentionDays
   CreateTripFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -314,7 +350,7 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub '/aws/lambda/${CreateTripFunction}'
-      RetentionInDays: 7
+      RetentionInDays: !Ref LogRetentionDays
   TripStateFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -335,7 +371,7 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub '/aws/lambda/${TripStateFunction}'
-      RetentionInDays: 7
+      RetentionInDays: !Ref LogRetentionDays
   SimulatorFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -370,7 +406,7 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub '/aws/lambda/${SimulatorFunction}'
-      RetentionInDays: 7
+      RetentionInDays: !Ref LogRetentionDays
   PollerFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -446,7 +482,7 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub '/aws/lambda/${PollerFunction}'
-      RetentionInDays: 7
+      RetentionInDays: !Ref LogRetentionDays
   EvaluateFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -488,7 +524,7 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub '/aws/lambda/${EvaluateFunction}'
-      RetentionInDays: 7
+      RetentionInDays: !Ref LogRetentionDays
   SeedFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -502,7 +538,7 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub '/aws/lambda/${SeedFunction}'
-      RetentionInDays: 7
+      RetentionInDays: !Ref LogRetentionDays
   ApiServerErrors:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -517,7 +553,7 @@ Resources:
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
-      Threshold: 1
+      Threshold: !Ref Api5xxThreshold
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
   PollerErrors:
@@ -532,7 +568,187 @@ Resources:
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
-      Threshold: 1
+      Threshold: !Ref LambdaErrorsThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  AlertOutboxPending:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Outbox alert overdue or scheduled delivery checks missing
+      Namespace: FogMode/Alerts
+      MetricName: PendingOverdueSeconds
+      Dimensions:
+        - Name: OutboxTable
+          Value: !Ref AlertOutbox
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref PendingOverdueSecondsThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: !If [MonitorAlertPolling, breaching, notBreaching]
+  AlertsUnknown:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: SNS acceptance is uncertain. Investigate before any resend.
+      Namespace: FogMode/Alerts
+      MetricName: AlertsUnknown
+      Dimensions:
+        - Name: OutboxTable
+          Value: !Ref AlertOutbox
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref AlertsUnknownThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  AlertsFailed:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Permanent SNS rejection or retry limit reached.
+      Namespace: FogMode/Alerts
+      MetricName: AlertsFailed
+      Dimensions:
+        - Name: OutboxTable
+          Value: !Ref AlertOutbox
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref AlertsFailedThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  EvaluateErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Fog Mode Evaluate invocation failed
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref EvaluateFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref LambdaErrorsThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  CreateTripErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Fog Mode CreateTrip invocation failed
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref CreateTripFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref LambdaErrorsThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  PollerThrottles:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Fog Mode Poller invocation throttled
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref PollerFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref LambdaThrottlesThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  EvaluateThrottles:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Fog Mode Evaluate invocation throttled
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref EvaluateFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref LambdaThrottlesThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  CreateTripThrottles:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Fog Mode CreateTrip invocation throttled
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref CreateTripFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref LambdaThrottlesThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  TripStateThrottles:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Fog Mode TripState invocation throttled
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref TripStateFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref LambdaThrottlesThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  SimulatorThrottles:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Fog Mode Simulator invocation throttled
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref SimulatorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref LambdaThrottlesThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  PlannerThrottles:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Fog Mode Planner invocation throttled
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref PlannerFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref LambdaThrottlesThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  SeedThrottles:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Fog Mode Seed invocation throttled
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref SeedFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref LambdaThrottlesThreshold
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
 Outputs:
