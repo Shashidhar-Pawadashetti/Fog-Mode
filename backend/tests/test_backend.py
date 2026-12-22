@@ -211,14 +211,26 @@ def test_patchy_updates_drop_reports_and_reset(resources, clock, monkeypatch):
     monkeypatch.setattr(simulated_feed.random, "random", lambda: 0.1)
     before = app.cache_for(app.trip_by_id(tid))
     clock[0] += 120
-    after_drop = sim(tid, "delay", addMinutes=10)
+    # Scheduled refresh can still drop; the old report and timestamp remain.
+    assert app.poller({}, None)["processed"] == 1
     assert app.cache_for(app.trip_by_id(tid)) == before
-    assert after_drop["dataAgeMin"] == 2
+    assert app.view(app.trip_by_id(tid), clock[0])["dataAgeMin"] == 2
 
-    monkeypatch.setattr(simulated_feed.random, "random", lambda: 0.9)
-    after_keep = sim(tid, "delay", addMinutes=0)
-    assert after_keep["leg1"]["delayMin"] == 10
-    assert after_keep["dataAgeMin"] == 0
+    # Operator actions bypass random drops so a demo click always takes effect.
+    after_action = sim(tid, "delay", addMinutes=10)
+    assert after_action["leg1"]["delayMin"] == 10
+    assert after_action["dataAgeMin"] == 0
+
+    # Explicitly freezing still preserves the old report even for manual clicks.
+    sim(tid, "freeze", freeze=True)
+    frozen = app.cache_for(app.trip_by_id(tid))
+    clock[0] += 60
+    sim(tid, "delay", addMinutes=5)
+    assert app.cache_for(app.trip_by_id(tid)) == frozen
+    resumed = sim(tid, "freeze", freeze=False)
+    assert resumed["leg1"]["delayMin"] == 15
+    assert resumed["dataAgeMin"] == 0
+    assert resumed["simulation"]["patchy"] is True
 
     reset = sim(tid, "reset")
     assert reset["simulation"] == {"frozen": False, "patchy": False}

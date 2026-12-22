@@ -399,11 +399,11 @@ def create(data, owner):
     return trip
 
 
-def refresh_feed(trip, t):
+def refresh_feed(trip, t, *, force=False):
     if is_real(trip):
         return live_cache(trip, t)
     existing = cache_for(trip)
-    feed = SimulatedFeed().report(trip, t, station_for(trip), existing)
+    feed = SimulatedFeed().report(trip, t, station_for(trip), existing, force=force)
     if feed is not existing:
         save("FEED_TABLE", feed)
     return feed
@@ -668,7 +668,7 @@ def simulator(event, owner):
         raise InvalidRequest("Unknown action")
     trip["nextPollEpoch"] = next_poll_epoch(trip, t)
     replace_trip(trip)
-    refresh_feed(trip, t)
+    refresh_feed(trip, t, force=True)
     return invoke_evaluate(trip["tripId"])
 
 
