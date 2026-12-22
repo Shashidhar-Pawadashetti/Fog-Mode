@@ -6,6 +6,8 @@ risk estimates are illustrative. Other nationwide station combinations are a
 preview with straight-line distances, generic six-minute average walking times
 and no next-service recommendations.
 
+Email is off by default. Skip recipient, delivery and notification checks during development. The commands below leave alerts disabled. An approved shared demo needs [backend and frontend opt-in](../backend/README.md#signed-demo) before the optional email steps apply.
+
 ## Choose the rehearsal mode
 
 Use **`FeedMode=simulated`** on AWS. Leave `VITE_ENABLE_LIVE` unset for this rehearsal.
@@ -117,8 +119,8 @@ npm.cmd run dev -- --mode cloud
 # If using the alternate proxy port: npm.cmd run dev -- --mode cloud --port 5175
 ```
 
-Open the loopback URL and verify the visible **Source: AWS** badge. In local
-integration mode the badge says **Source: Local**; local tests send no real email.
+Open the loopback URL and verify the visible **Simulated · AWS** badge. In local
+integration mode the badge says **Simulated · Local**; local tests send no real email.
 
 ## C. Run two fresh-trip rehearsals
 

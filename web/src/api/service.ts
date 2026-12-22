@@ -19,11 +19,17 @@ export function mockService(scenario: RiskState): TripService {
   }
 }
 
+export class TripApiError extends Error {
+  constructor(readonly status: number) {
+    super(`Trip API returned HTTP ${status}`)
+  }
+}
+
 export async function checkedFetch(url: string, init: RequestInit, timeoutMs = 10000) {
   const timeout = AbortSignal.timeout(timeoutMs)
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
-  const response = await fetch(url, { ...init, signal })
-  if (!response.ok) throw new Error(`Trip API returned HTTP ${response.status}`)
+  const response = await fetch(url, { ...init, signal, cache: 'no-store', credentials: 'same-origin', redirect: 'error' })
+  if (!response.ok) throw new TripApiError(response.status)
   return response
 }
 
@@ -48,16 +54,16 @@ export function httpService(template = '', base = ''): TripService {
   }
 }
 
-const env = import.meta.env
-const source = sourceFor(env.MODE, env.VITE_DATA_SOURCE)
+const source = sourceFor(import.meta.env.MODE, import.meta.env.VITE_DATA_SOURCE)
 export const sourceLabel = { cloud: 'AWS', integration: 'Local', mock: 'Mock', http: 'HTTP' }[source]
+export const emailAlerts = source === 'cloud' && import.meta.env.VITE_ENABLE_EMAIL_ALERTS === 'true'
 export const integration = source === 'integration'
 export const isMock = source === 'mock'
 const loopback = integration || source === 'cloud'
-export const apiBase = loopback ? '/api' : env.VITE_API_BASE_URL
+export const apiBase = loopback ? '/api' : import.meta.env.VITE_API_BASE_URL
 export const apiControls = !isMock && !!apiBase
-export const tripId = env.VITE_TRIP_ID?.trim() || (integration && env.VITE_ENABLE_LIVE !== 'true' ? 'mock' : isMock ? 'fixture' : '')
+export const tripId = import.meta.env.VITE_TRIP_ID?.trim() || (integration && import.meta.env.VITE_ENABLE_LIVE !== 'true' ? 'mock' : isMock ? 'fixture' : '')
 export const trips = isMock
-  ? mockService(riskState.catch('CLEAR').parse(env.VITE_MOCK_STATE))
+  ? mockService(riskState.catch('CLEAR').parse(import.meta.env.VITE_MOCK_STATE))
   : httpService(loopback ? '/api/trip-state/{tripId}'
-    : env.VITE_TRIP_STATE_URL || (apiBase ? apiBase.replace(/\/$/, '') + '/trip-state/{tripId}' : ''), apiBase)
+    : import.meta.env.VITE_TRIP_STATE_URL || (apiBase ? apiBase.replace(/\/$/, '') + '/trip-state/{tripId}' : ''), apiBase)

@@ -22,12 +22,12 @@ const mins = (value: number) => Math.round(value) + ' min'
 const difference = (seconds: number) => seconds >= 30 ? '+' + mins(seconds/60) : 'On time'
 
 const headlines = {
-  CLEAR: 'Connection looks safe', AMBER: 'Connection at risk', RED: 'High chance of missing connection',
+  CLEAR: 'Low simulated risk', AMBER: 'Elevated simulated risk', RED: 'High simulated risk',
 }
 export function Risk({ trip, compact=false }: { trip: TripState; compact?: boolean }) {
   if (trip.pMiss === null || trip.riskAvailable === false) {
     const reasons: Record<string,string> = {
-      waiting_for_poll_window: 'Live polling begins 90 minutes before the interchange.',
+      waiting_for_poll_window: 'Polling begins 90 minutes before the interchange.',
       onward_cancelled: 'The onward service is cancelled. Check other departures at the station.',
       onward_diverted: 'The onward service is diverted or skips a required stop. Check station announcements.',
       inbound_unavailable: 'Waiting for a usable inbound report. Check station announcements.',
@@ -38,16 +38,17 @@ export function Risk({ trip, compact=false }: { trip: TripState; compact?: boole
   }
   const [status, advice] = guidance[trip.state]
   const simulated = isMock || trip.mode !== 'live'
+  const provider = trip.mode === 'live' || trip.mode === 'hybrid'
   const stale = trip.dataStale ?? (trip.dataAgeMin ?? Infinity) >= staleMinutes
   return <div className="risk" role="status" aria-atomic="true" data-state={trip.state}>
     <div className="risk-title">
       <strong>{Math.round(trip.pMiss*100)}%</strong>
-      <span>Miss probability<small>{trip.mode === 'replay' ? 'Synthetic replay' : trip.mode === 'hybrid' ? 'What-if simulation' : simulated ? 'Simulated snapshot' : 'Live-feed estimate'}</small></span>
+      <span>Miss probability<small>{trip.mode === 'replay' ? 'Synthetic replay' : trip.mode === 'hybrid' ? 'What-if simulation' : simulated ? 'Simulated snapshot' : 'Model estimate'}</small></span>
       <b>{status}</b>
     </div>
-    <p><strong>{stale && trip.state === 'CLEAR' ? 'No risk alert' : headlines[trip.state]}.</strong> {advice}</p>
-    {!compact && stale && <p className="risk-stale">Stale telemetry. Check station updates before relying on this estimate.</p>}
-    {!compact && <p className="risk-age">Snapshot age {trip.dataAgeMin} min · {trip.leg1.positionIsLive ? 'Reported fix' : 'Estimated position, greater uncertainty'}</p>}
+    <p><strong>{stale && trip.state === 'CLEAR' ? 'No risk alert' : simulated ? headlines[trip.state] : status + ' risk estimate'}.</strong> {advice}</p>
+    {!compact && stale && <p className="risk-stale">Stale report. Check official railway updates for travel decisions.</p>}
+    {!compact && <p className="risk-age">Snapshot age {trip.dataAgeMin} min · {provider ? 'Provider report' : 'Simulated position'}</p>}
   </div>
 }
 
@@ -57,7 +58,7 @@ function Alternatives({ trip, timing, duration, destination, required }: {
   const [open,setOpen] = useState('')
   const list = alternatives(trip,timing,duration)
   return <section className="alternatives">
-    <h4>Later trains to {destination}</h4>
+    <h4>Simulated later trains to {destination}</h4>
     {!list.length && <p className="hint">No later services in this update.</p>}
     {list.map(s => {
       const key = s.train + s.depEpoch
@@ -125,7 +126,7 @@ function Monitor({ trip, plan, network }: { trip: TripState; plan: Plan; network
       <span>Required<b>{mins(required)}</b></span>
       <span>Margin<b>{t.departed ? 'Closed' : (Math.round(margin)>0 ? '+' : '')+mins(margin)}</b></span>
     </div>
-    <p className="hint">Static baseline · The margin uses fixed walking and buffer times. The backend estimates risk separately.</p>
+    <p className="hint">The margin uses illustrative walking and buffer times. The backend estimates risk separately.</p>
     <p className="hint">{t.departed ? 'The onward train has departed.' : margin < 0 ? 'The current window is shorter than your transfer allowance.' : 'Your transfer allowance fits the current window.'}</p>
     <div className="last-report"><Radio size={14}/> L1 report {time(t.reported,true)} · {t.frozen ? 'Frozen · ' : ''}{Math.max(0,Math.floor(t.now-t.reported))}s ago</div>
     <div className="last-report"><Radio size={14}/> L2 report {time(t.secondReported,true)} · {t.secondFrozen ? 'Frozen · ' : ''}{Math.max(0,Math.floor(t.now-t.secondReported))}s ago</div>
@@ -165,7 +166,7 @@ function ApiJourney({ trip, network }: { trip?: TripState; network: Network }) {
     </>}
     {trip && <>
       {custom && trip.mode === 'simulated' && <p className="hint"><b>Illustrative risk only.</b> Distance is straight-line. The model assumes a six-minute average walk before rider adjustments. No timetable or later services are available.</p>}
-      <p className="hint">{trip.mode === 'replay' ? 'Synthetic replay · Invented trains, times and delays.' : trip.mode === 'live' ? 'Live data · Walking times are model assumptions. Demo-corridor inbound position is projected onto the local track; other routes show stations only.' : trip.mode === 'hybrid' ? 'What-if overlay · Real timetable and feed, simulated added delay. No email alerts.' : 'Simulated data'}</p>
+      <p className="hint">{trip.mode === 'replay' ? 'Synthetic replay · Invented trains, times and delays.' : trip.mode === 'live' ? 'Provider data · Walking times and risk probabilities are illustrative. Demo-corridor inbound position is projected onto the local track; other routes show stations only.' : trip.mode === 'hybrid' ? 'What-if overlay · Real timetable and feed, simulated added delay. No email alerts.' : 'Simulated data'}</p>
       <Risk trip={trip}/>
       {trip.route && <p className="route-summary">{trip.route.originId} → {trip.route.interchangeId} → {trip.route.destinationId}</p>}
       <h4>{trip.interchange.station} · IST</h4>

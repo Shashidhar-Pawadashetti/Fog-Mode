@@ -14,7 +14,7 @@
     "etaEpoch": 1797696000,
     "lastReportEpoch": 1797694740,
     "positionKm": 121.016,
-    "positionIsLive": true
+    "positionIsLive": false
   },
   "leg2": {
     "train": "L2",

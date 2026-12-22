@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 const name = z.string().trim().min(1)
-const epoch = z.number().int().nonnegative()
+const epoch = z.number().int().nonnegative().max(253402300799)
 const km = z.number().nonnegative()
 export const riskState = z.enum(['CLEAR', 'AMBER', 'RED'])
 const service = z.object({ train: name, depEpoch: epoch, platform: name })
@@ -27,6 +27,7 @@ export const tripSchema = z.object({
   alternativesThrough: z.iso.date().nullable().optional(),
   dataAgeMin: z.number().nonnegative().nullable(),
   dataStale: z.boolean().optional(),
+  riderProfile: z.enum(['normal', 'luggage', 'step-free']).optional(),
   mode: z.enum(['simulated', 'live', 'hybrid', 'replay']),
   interchange: z.object({ station: name, distanceKm: km }),
   leg1: z.object({
@@ -47,7 +48,14 @@ export const tripSchema = z.object({
     assumptionReason: z.enum(['not_started', 'no_report']).nullable().optional(),
   }),
   nextServices: z.array(service),
-})
+}).refine(t => {
+  if (t.mode === 'live' || t.mode === 'hybrid') return t.source === 'live'
+  if (t.source === 'live' || t.leg1.positionIsLive) return false
+  // Replay can be waiting for its first synthetic report.
+  return t.mode === 'replay' || (t.pMiss !== null && t.dataAgeMin !== null &&
+    t.leg1.delayMin !== null && t.leg1.etaEpoch !== null && t.leg1.lastReportEpoch !== null &&
+    t.leg1.positionKm !== null && t.leg2.positionKm !== null)
+}, 'Inconsistent feed or simulation data')
 
 export type RiskState = z.infer<typeof riskState>
 export type TripState = z.infer<typeof tripSchema>

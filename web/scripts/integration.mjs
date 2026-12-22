@@ -9,12 +9,21 @@ try {
   page.on('pageerror', e => errors.push(e.message))
   page.on('response',r => { if (r.url().includes('/api/') && !r.ok()) errors.push(r.url()) })
   const port = Number(process.env.INTEGRATION_PORT || 5174)
-  await page.goto(`http://127.0.0.1:${port}/`,{waitUntil:'domcontentloaded'})
-  assert.equal(await page.locator('.feed').innerText(), 'Source: Local')
+  await page.goto(`http://127.0.0.1:${port}/?tracksOnly`,{waitUntil:'domcontentloaded'})
+  assert.equal(await page.locator('.feed').innerText(), 'Simulated · Local')
+  await page.getByRole('button', {name:'Plan another journey'}).click()
+  await page.locator('.custom-connection > summary').click()
   assert.equal(await page.locator('.risk').count(), 0)
   const button = name => page.getByRole('button',{name,exact:true})
   async function step(name,state) {
-    const response = page.waitForResponse(r=>r.url().includes(name==='Create local trip'?'/api/create-trip':'/api/trip-state/'))
+    // An automatic poll may finish while Playwright waits for the button.
+    const create = name === 'Create local trip'
+    let ready = name === 'Refresh'
+    const response = page.waitForResponse(r => {
+      if (create) return r.url().endsWith('/api/create-trip')
+      if (r.url().includes('/api/sim/')) ready = true
+      return ready && r.url().includes('/api/trip-state/')
+    })
     await button(name).click()
     const result = await (await response).json()
     console.log(name,result.state,result.pMiss,result.leg1.delayMin)
@@ -24,8 +33,8 @@ try {
     return result
   }
   await step('Create local trip','CLEAR')
-  await page.locator('.api-train').first().waitFor()
-  assert.equal(await page.locator('.api-train').count(), 2)
+  await page.locator('.api-pin').first().waitFor()
+  assert.equal(await page.locator('.api-pin').count(), 2)
   await step('+12 min','CLEAR')
   await step('New reading','CLEAR')
   await page.waitForTimeout(61000)

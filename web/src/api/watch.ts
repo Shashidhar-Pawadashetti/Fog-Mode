@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { TripState, RiderProfile } from './contract'
-import { trips, tripId } from './service'
+import { trips, tripId, TripApiError } from './service'
 import { useJourney } from '../journey/store'
 import { profiles } from '../journey/plan'
 
@@ -46,6 +46,7 @@ function cancel(){
   return ++sequence
 }
 function publish(t:TripState,reset=false){
+  if(t.riderProfile) useJourney.setState({rider:t.riderProfile})
   const journey=useJourney.getState()
   useWatch.setState({trace:record(reset?{samples:[]}:useWatch.getState().trace,t,journey.rider), problem:''})
   useJourney.setState({trip:t,loading:false,error:undefined})
@@ -83,7 +84,13 @@ export async function command(action:'read'|'delay'|'reset'|'freeze',minutes=0){
     }
     const t=await trips.getState(tripId,controller.signal)
     if(token===sequence)publish(t,reset)
-  }catch{
+  }catch(error){
+    if(token===sequence && error instanceof TripApiError && [401,403,404].includes(error.status)){
+      stop()
+      useJourney.setState({trip:undefined,plan:undefined,timing:undefined,editing:true,loading:false})
+      useWatch.setState({problem:'Trip expired or access lost. Sign in again or create a new trip.'})
+      return
+    }
     if(token===sequence)useWatch.setState({problem:action==='read'?'Update failed. Showing last reading.':'Could not confirm command. Check state before repeating.'})
   }finally{
     if(token===sequence){
@@ -95,7 +102,7 @@ export async function command(action:'read'|'delay'|'reset'|'freeze',minutes=0){
 export async function initial(){
   stop()
   if(!tripId){useJourney.setState({loading:false,editing:true});return}
-  // Existing snapshots omit riderProfile. Default to normal unless configured.
+  // Older snapshots omit riderProfile. Default to normal unless configured.
   const rider=import.meta.env.VITE_RIDER_PROFILE
   useJourney.setState({rider:rider==='luggage'||rider==='step-free'?rider:'normal'})
   const token=sequence

@@ -1,5 +1,7 @@
 # Fog Mode web
 
+For local development without AWS, run `npm ci` and `npm run dev -- --mode mock`. See the [release checklist](../README.md) for public hosting.
+
 Use the simulated backend for AWS rehearsals. Leave `VITE_ENABLE_LIVE` unset. The [offline replay planner](../backend/README.md#offline-replay-windows-powershell) uses invented trains 90001–90003. Live and hybrid require a RailRadar key in backend SSM and spend provider quota. Neither needs a browser key.
 
 When the inbound report is usable and the onward train has no report yet, **Assumed on schedule** means the model uses zero onward delay. A cancellation or diversion prevents an estimate. Live alternatives show the IST boarding date and can extend through the following day. Check the last date searched and verify scheduled or unknown platforms at the station.
@@ -11,7 +13,7 @@ npm ci
 npm run dev
 ```
 
-Open `http://127.0.0.1:5174/` and check the **Source: AWS** badge. For the full demo, choose **Use Karnataka demo** if necessary, then create the Belagavi (BGM) → Hubballi (UBL) → KSR Bengaluru (SBC) connection. Alternatively select three stations anywhere in India for an illustrative, station-only simulation. Enter an optional operator-approved alert address, then confirm the Amazon SNS subscription if prompted. Unapproved new addresses still allow screen-only monitoring. Pending trips are linked after confirmation. The API filters alerts by trip ID. The browser polls every 15 seconds and keeps the last snapshot visible if a refresh fails. No trip is created automatically. The badge identifies the selected backend. The train reports and later departures are simulated, even in AWS mode.
+Open `http://127.0.0.1:5174/` and check the **Simulated · AWS** badge. For the full demo, choose **Use Karnataka demo** if necessary, then create the Belagavi (BGM) → Hubballi (UBL) → KSR Bengaluru (SBC) connection. Alternatively select three stations anywhere in India for an illustrative, station-only simulation. The browser polls four seconds after each read. It retains the last snapshot during transient errors and clears it on a 401, 403 or 404. Email is off by default. Keep `VITE_ENABLE_EMAIL_ALERTS=false` during development. Only a trusted shared cloud demo with [backend opt-in](../backend/README.md#signed-demo) can use this feature. No trip is created automatically. The badge identifies the selected backend. The train reports and later departures are simulated, even in AWS mode.
 
 For the default connection, add 12 minutes of delay. Amber needs a second evaluation at least 60 seconds later. With the scheduler running this happens automatically, or click **New reading** after a minute. Add 15 more minutes for immediate Red. Click **Recover 27 min** to remove the delay and demonstrate the immediate on-screen risk decrease or recovery when the risk crosses the exit threshold. Email recovery waits for the backend cooldown (five minutes by default) and the next eligible evaluation; a new risk escalation can cancel an obsolete queued recovery. **Freeze** stops new telemetry. A separate stale warning appears at five minutes. **Reset** restarts both legs, even after arrival.
 
@@ -29,7 +31,7 @@ node scripts/journey.mjs --preview
 node scripts/fog.mjs --preview
 ```
 
-Run browser checks sequentially with Chrome installed. The cloud UI check uses a local API stub with the production build, so it sends no email. The three mock checks preview the separate `.cache/mock-dist` build on port 4173 or 4175 and save screenshots to the ignored `.cache` directory. Omit `--preview` to check `npm run dev -- --mode mock` on port 5173.
+Run browser checks sequentially with Chrome installed. The cloud UI check uses a local API stub with the production build, so it sends no email. The three mock checks preview the separate `.cache/mock-dist` build on port 4173 or 4175 and save screenshots to the ignored `.cache` directory. Add `--tracks-only` to the three preview checks to skip external basemap requests. Omit `--preview` to check `npm run dev -- --mode mock` on port 5173.
 
 For a local backend test, stop the cloud dev server, activate the backend test environment, and run `python scripts/local_api.py` from `web`. In separate terminals run `npm run dev -- --mode integration` and then `node scripts/integration.mjs`. This uses the real evaluation code with Moto, waits a minute to check Amber, and sends no email.
 
@@ -40,7 +42,7 @@ Copy `.env.example` to `.env.local` for overrides and restart Vite. All VITE var
 - `VITE_DATA_SOURCE=cloud` is the default. The dev server forwards `/api` to the local signing proxy on port 3002. Use `--mode cloud` to override a local mock setting. Set `VITE_TRIP_ID` to open an existing trip. Leave it blank to start at the creation form.
 - `VITE_DATA_SOURCE=mock` uses read-only `mocks/{clear,amber,red}.json`. Pick a starting fixture with `VITE_MOCK_STATE=CLEAR`, `AMBER` or `RED`.
 - `VITE_DATA_SOURCE=http` reads from `VITE_TRIP_STATE_URL`, a full URL or origin-relative path containing `{tripId}`. Set `VITE_TRIP_ID` for an existing trip and `VITE_RIDER_PROFILE` to `normal`, `luggage` or `step-free` when the API omits the profile. Set `VITE_API_BASE_URL` to enable POST `/create-trip`, `/sim/delay`, `/sim/freeze` and `/sim/reset`.
-- Lambda determines `state`, `pMiss` and `dataStale`. The frontend validates the JSON shape and requires the response ID to match the requested trip exactly.
+- Lambda determines `state`, `pMiss` and `dataStale`. Simulated and replay snapshots cannot claim live positions or a live feed. Live and hybrid snapshots require `source: live`. Hybrid delay overlays are simulated. The frontend validates the JSON shape and requires the response ID to match the requested trip exactly.
 
 ## India station directory
 
@@ -136,7 +138,7 @@ Indian Railways [Southern Zone timetable, 15 August 2018, PDF page 144](https://
 
 ## Next phase
 
-Confirm deployed API authentication and SNS delivery before a cloud rehearsal.
+Confirm API authentication before a cloud rehearsal. Keep email disabled during development.
 
 ## HTTP monitoring and backup demos
 
@@ -154,14 +156,14 @@ py -3.11 -m venv .cache/phase6/venv
 
 In another terminal in web, run `npm run dev -- --mode integration` and open http://127.0.0.1:5174/. This mode proxies /api to the loopback server on port 3001. It uses the backend handlers and Moto test fixture. No cloud deployment, scheduler or real SNS delivery is involved. Restarting clears local trips.
 
-- Select Plan another journey to choose stations, rider and departure in IST. Arrival at Hubballi must fall within 24 hours. The frontend computes scheduled arrival from the selected origin and the local timetable. The API accepts the two train IDs, interchange, rider, scheduled arrival and connecting departure. Station selections remain local.
-- For a repeatable comparison choose Create local trip on the opening example. Click +12 min, New reading and +15 min. The static rule fires above 10 minutes for a normal rider. The backend waits for a second eligible reading before Amber and can escalate immediately to Red. New reading calls delay with zero minutes. Refresh only retrieves state.
+- Select Plan another journey to choose stations, rider and departure in IST. Arrival at Hubballi must fall within 24 hours. The frontend computes scheduled arrival from the selected origin and the local timetable. The API receives both train IDs, all three selected station codes, rider profile, scheduled arrival and connecting departure. Only the full BGM–UBL–SBC simulation has route geometry and synthetic later services.
+- For a repeatable comparison select Plan another journey, expand Create a connection between any stations and choose Create local trip. Click +12 min, New reading and +15 min. The static rule fires above 10 minutes for a normal rider. The backend waits for a second eligible reading before Amber and can escalate immediately to Red. New reading calls delay with zero minutes. Refresh only retrieves state.
 - Polling waits four seconds after each read. Static and Fog Mode times are first observations in this browser session. The chart retains 120 samples. Reset clears history. Amber/Red entry lines are 25/60% for Normal, 22/55% for Luggage and 20/50% for Step-free. The backend owns state transitions.
 - The backend uses the corridor distance axis: 142 km at UBL and 611 km at SBC. Older HTTP snapshots with synthetic distances are projected proportionally onto the local corridor. L2 stays at UBL until the API reports movement. L1 uncertainty illustrates possible travel at up to 105 km/h, bounded at UBL. It is not a probability interval.
-- For a separate HTTP service use VITE_DATA_SOURCE=http, VITE_API_BASE_URL pointing at a compatible gateway or same-origin proxy, and optionally VITE_TRIP_STATE_URL with {tripId}. Leave VITE_TRIP_ID empty for the planner. For existing trips set VITE_RIDER_PROFILE to normal, luggage or step-free because the API omits the profile. The default is normal. IAM deployments require a signing proxy or agreed browser authentication. Never place AWS secrets in Vite variables.
+- For a separate HTTP service use VITE_DATA_SOURCE=http, VITE_API_BASE_URL pointing at a compatible gateway or same-origin proxy, and optionally VITE_TRIP_STATE_URL with {tripId}. Leave VITE_TRIP_ID empty for the planner. For existing trips set VITE_RIDER_PROFILE to normal, luggage or step-free for older responses without a profile. The default is normal. IAM deployments require a signing proxy or agreed browser authentication. Never place AWS secrets in Vite variables.
 
 ### Checks and recordings
 
-Run npm test and npm run build. With Chrome installed, run node scripts/browser.mjs --preview, node scripts/journey.mjs --preview and node scripts/fog.mjs --preview individually. With both local API servers running, run node scripts/integration.mjs, node scripts/http-browser.mjs and node scripts/http-planner.mjs. The latter starts a temporary Vite server on port 5176 and injects a fresh position to verify live rendering.
+Run npm test and npm run build. With Chrome installed, run node scripts/browser.mjs --preview, node scripts/journey.mjs --preview and node scripts/fog.mjs --preview individually. With both local API servers running, run node scripts/integration.mjs, node scripts/http-browser.mjs and node scripts/http-planner.mjs. The latter starts a temporary Vite server on port 5176 and injects a false live claim to verify rejection.
 
 The local recordings folder contains Fog-Mode-Backup.mp4 (scripted fixture walkthrough) and Fog-Mode-API.mp4 (local handler comparison). To record again, install Playwright FFmpeg with npx playwright-core install ffmpeg. Use node scripts/fog.mjs --preview --record and node scripts/record-api.mjs. Convert .cache/backup.webm and .cache/api.webm with FFmpeg using H.264 and yuv420p. Recordings have no narration.

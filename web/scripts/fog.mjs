@@ -15,7 +15,7 @@ try {
   page.on('console',m=>{ if(m.type()==='error' || m.type()==='warning') console.log(m.type(),m.text().slice(0,260)) })
   page.on('requestfailed',r=>{if(!r.failure()?.errorText.includes('ABORTED')) console.log('Failed',r.url().slice(0,130))})
   const button = name => page.getByRole('button',{name,exact:true})
-  await page.goto(preview?.resolvedUrls?.local[0] || 'http://127.0.0.1:5173/')
+  await page.goto((preview && preview.resolvedUrls.local[0] + (process.argv.includes('--tracks-only') ? '?tracksOnly' : '')) || 'http://127.0.0.1:5173/')
   await button('Demo').click()
   const panel = page.locator('.demo')
   await panel.waitFor()

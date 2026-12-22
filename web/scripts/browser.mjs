@@ -18,7 +18,7 @@ try {
     await page.screenshot({path:'.cache/'+name+'.jpg',quality:85})
     console.log(name,await page.locator('canvas').count(),await page.locator('.map-warning').allTextContents(),errors)
   }
-  await page.goto(preview?.resolvedUrls?.local[0] || process.env.TEST_URL || 'http://127.0.0.1:5173/')
+  await page.goto((preview && preview.resolvedUrls.local[0] + (process.argv.includes('--tracks-only') ? '?tracksOnly' : '')) || process.env.TEST_URL || 'http://127.0.0.1:5173/')
   await page.getByRole('button',{name:'Corridor',exact:true}).click()
   await page.locator('.corridor').waitFor()
   await page.waitForTimeout(5500)

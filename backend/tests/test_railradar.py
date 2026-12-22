@@ -9,7 +9,7 @@ import app
 from railradar import (FeedUnavailable, OnwardDisruption, ProviderError, Quota, RailRadarFeed,
                        RateLimited, between_options, map_live, onward_delay,
                        poll_interval, schedule_leg, scheduled_epoch)
-from test_backend import resources
+from test_backend import resources, event, read_event, as_user
 
 DAY = "2027-01-20"
 T = scheduled_epoch(DAY, "10:00", 1)
@@ -198,7 +198,7 @@ def request(mode="live"):
 
 
 def test_live_trip_real_schedule_then_risk_and_later_services(provider):
-    trip = app.create(request())
+    trip = app.create(request(), owner="principal:test-rider")
     new = app.view(trip, T)
     assert new["source"] == "live" and new["pMiss"] is None
     assert new["leg1"]["delayMin"] is None and new["leg1"]["positionKm"] is None
@@ -211,23 +211,28 @@ def test_live_trip_real_schedule_then_risk_and_later_services(provider):
     assert view["leg2"]["depEpoch"] == scheduled_epoch(DAY, "11:03", 1)
     assert view["nextServices"][0]["train"] == "12347"
     assert provider.live.call_count == 2
-    result = app.simulator_handler({"tripId":trip["tripId"], "pathParameters":{"action":"delay"}, "addMinutes":30}, None)
+    change = event({"tripId": trip["tripId"], "addMinutes": 30}, "delay")
+    assert app.simulator_handler(as_user(change, "other"), None)["statusCode"] == 403
+    read = read_event(trip["tripId"])
+    assert app.state_handler(as_user(read, "other"), None)["statusCode"] == 403
+    assert app.state_handler(read, None)["statusCode"] == 200
+    result = app.simulator_handler(change, None)
     assert result["statusCode"] == 400
 
 
 def test_hybrid_overlay_is_explicit_and_no_email(provider):
-    trip = app.create(request("hybrid"))
+    trip = app.create(request("hybrid"), owner="principal:test-rider")
     trip["simDelayMin"] = 14
     result = app.refresh_feed(trip, T)
     assert result["reportedDelayMin"] == 23 and result["overlayDelayMin"] == 14
     with pytest.raises(ValueError, match="do not send email"):
-        app.create({**request("hybrid"), "email":"test@example.org"})
+        app.create({**request("hybrid"), "email":"test@example.org"}, owner="principal:test-rider")
 
 
 def test_live_mode_fails_closed_without_opt_in(provider, monkeypatch):
     monkeypatch.setenv("FEED_MODE","simulated")
     with pytest.raises(ValueError, match="disabled"):
-        app.create(request())
+        app.create(request(), owner="principal:test-rider")
     assert provider.between.call_count == 0
 
 
@@ -241,6 +246,7 @@ def test_onward_schedule_has_no_fabricated_observation(status):
 
 @pytest.mark.parametrize("mode", ["live", "hybrid"])
 def test_late_inbound_still_warns_before_onward_start(provider, mode, monkeypatch):
+    monkeypatch.setenv("ENABLE_EMAIL_ALERTS", "true")
     client = boto3.client
     publish = Mock()
     monkeypatch.setattr(app.boto3, "client", lambda name, *a, **kw:
@@ -248,7 +254,7 @@ def test_late_inbound_still_warns_before_onward_start(provider, mode, monkeypatc
     inbound = report("12345", delay=40)
     second = {"trainNumber": "12346", "startDate": DAY, "status": "NOT_STARTED"}
     provider.live.side_effect = [inbound, second, inbound, report("12346")]
-    trip = app.create(request(mode))
+    trip = app.create(request(mode), owner="principal:test-rider")
     assert app.poller({}, None)["processed"] == 1
     stored = app.trip_by_id(trip["tripId"])
     result = app.view(stored, T)
@@ -281,7 +287,7 @@ def test_unusable_onward_service_blocks_risk_even_when_inbound_late(provider, st
     second = report("12346", status=status)
     second["route"][0]["status"] = stop_status
     provider.live.side_effect = [report("12345", delay=40), second]
-    trip = app.create(request())
+    trip = app.create(request(), owner="principal:test-rider")
     app.refresh_feed(trip, T)
     result = app.evaluate(trip["tripId"], T)
     assert result["feedStatus"] == "onward_" + reason
@@ -293,7 +299,7 @@ def test_unusable_onward_service_blocks_risk_even_when_inbound_late(provider, st
 
 def test_unavailable_onward_report_uses_timetable_but_missing_inbound_never_does(provider):
     provider.live.side_effect = [report("12345"), FeedUnavailable(), FeedUnavailable()]
-    trip = app.create(request())
+    trip = app.create(request(), owner="principal:test-rider")
     app.refresh_feed(trip, T + 300)
     view = app.evaluate(trip["tripId"], T + 300)
     assert view["dataStale"] and view["dataAgeMin"] == 5.5
@@ -343,7 +349,7 @@ def test_next_day_uses_boarding_date_and_verified_platforms(provider):
 
     provider.between.side_effect = search
     provider.schedule.side_effect = timetable
-    trip = app.create(request())
+    trip = app.create(request(), owner="principal:test-rider")
     app.refresh_feed(trip, T)
     view = app.evaluate(trip["tripId"], T)
     assert view["alternativesThrough"] == "2027-01-21"
@@ -370,7 +376,7 @@ def test_optional_lookups_cannot_prevent_trip_or_risk(provider):
 
     provider.between.side_effect = search
     provider.schedule.side_effect = timetable
-    trip = app.create(request("hybrid"))
+    trip = app.create(request("hybrid"), owner="principal:test-rider")
     app.refresh_feed(trip, T)
     view = app.evaluate(trip["tripId"], T)
     assert view["riskAvailable"] and view["alternativesThrough"] == DAY

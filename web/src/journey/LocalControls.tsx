@@ -1,8 +1,8 @@
 import { lazy,Suspense,useState } from 'react'
 import { command,follow,refresh,useWatch } from '../api/watch'
+import { createTrip, InvalidTrip } from '../api/create'
+import { emailAlerts, integration } from '../api/service'
 import { LivePlanner } from './LivePlanner'
-import { createTrip } from '../api/create'
-import { integration } from '../api/service'
 import type { RiderProfile, TripState } from '../api/contract'
 import { customRoute, demoRoute, type TripRoute } from '../api/contract'
 import { StationSearch } from '../StationSearch'
@@ -34,7 +34,8 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
       const result = await task()
       useJourney.setState({ trip: result, refreshError: undefined })
     } catch (e) {
-      setError((e instanceof Error ? e.message : 'Request failed') + (trip ? ' Showing the previous snapshot.' : ''))
+      setError((e instanceof InvalidTrip
+        ? e.message : 'Could not create trip. Check the connection and trip details.') + (trip ? ' Showing the previous snapshot.' : ''))
     } finally {
       setBusy(false)
     }
@@ -49,7 +50,7 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
   {import.meta.env.VITE_ENABLE_LIVE === 'true' && !!trip && <LivePlanner network={network}/>}
   <fieldset className="local-api" disabled={busy || updating}>
     <legend>{trip?.mode === 'replay' ? 'Synthetic replay' : trip?.mode === 'live' ? 'Live monitoring' : trip?.mode === 'hybrid' ? 'What-if controls' : 'Simulated trip'}</legend>
-    <p className="hint">{!trip ? 'Choose two legs and a transfer station.' : customRoute(trip.route) ? 'Simulated times and transfer. Map shows stations only.' : 'L1 to L2 via Hubballi.'} {integration && 'Local evaluation only. No email delivery.'}</p>
+    <p className="hint">{!trip ? 'Choose two legs and a transfer station.' : trip.mode !== 'simulated' ? '' : customRoute(trip.route) ? 'Simulated times and transfer. Map shows stations only.' : 'L1 to L2 via Hubballi.'} {integration && 'Local evaluation only. No email delivery.'}</p>
     {trip?.emailStatus === 'pending' && <p className="hint" role="status">Check your inbox for the Amazon SNS confirmation. One confirmation covers your pending trips. Linking can take a few minutes.</p>}
     {trip?.emailStatus === 'subscribed' && <p className="hint" role="status">Email alerts linked. SNS filter changes may take up to 15 minutes.</p>}
     {trip?.emailStatus === 'unavailable' && <p className="hint" role="status">Monitoring on screen only. Email needs operator approval. No confirmation was sent.</p>}
@@ -94,7 +95,7 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
         </select></label>
         <label>Arrival in minutes<input type="number" min={1} max={1440} value={arrival} onChange={e => setArrival(+e.target.value)}/></label>
         <label>Transfer minutes<input type="number" min={1} max={360} value={gap} onChange={e => setGap(+e.target.value)}/></label>
-        {!integration && <>
+        {emailAlerts && <>
           <label className="recipient">Alert email (optional)
             <input type="email" autoComplete="email" maxLength={254} value={email} onChange={e => setEmail(e.target.value)}/>
           </label>

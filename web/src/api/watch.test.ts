@@ -1,4 +1,7 @@
-import { it,expect } from 'vitest'
+import { it,expect,vi,afterEach } from 'vitest'
+import { follow,refresh,stop,useWatch } from './watch'
+import { trips,TripApiError } from './service'
+import { useJourney } from '../journey/store'
 import { record,thresholds,type Trace } from './watch'
 import { tripSchema } from './contract'
 import clear from '../../mocks/clear.json'
@@ -38,17 +41,47 @@ it('maps legacy seed distances and preserves OSM coordinates',()=>{
 })
 it('grows uncertainty on the track, clears fresh readings and caps at the hub',()=>{
   const track=new Track({type:'LineString',coordinates:[[0,0],[1,0],[2,0]]})
-  const sample={...t,leg1:{...t.leg1,positionIsLive:false,positionKm:0}}
+  const sample={...t,leg1:{...t.leg1,positionKm:0}}
   expect(spread({...sample,dataAgeMin:0},100,track).features).toHaveLength(0)
   const path=spread({...sample,dataAgeMin:120},100,track)
   expect(path.features.at(-1)?.geometry.coordinates.at(-1)).toEqual(track.at(100))
 })
 
+afterEach(() => {
+  stop()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+it.each([401, 403, 404])('clears inaccessible trips and stops polling after HTTP %i', async status => {
+  vi.useFakeTimers()
+  const read = vi.spyOn(trips, 'getState').mockRejectedValue(new TripApiError(status))
+  follow({ ...t, riderProfile: 'luggage' })
+  expect(useJourney.getState().rider).toBe('luggage')
+  await refresh()
+  expect(useJourney.getState().trip).toBeUndefined()
+  expect(useWatch.getState().trace.samples).toHaveLength(0)
+  expect(useWatch.getState().problem).toContain('access lost')
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the last snapshot during transient errors and recovers', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(trips, 'getState').mockRejectedValueOnce(new TripApiError(503)).mockResolvedValue(t)
+  follow(t)
+  await refresh()
+  expect(useJourney.getState().trip).toEqual(t)
+  expect(useWatch.getState().problem).toContain('last reading')
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(useWatch.getState().problem).toBe('')
+})
+
 it('shows an immediate Red warning when the first inbound report arrives before the onward train starts', () => {
-  const pending = tripSchema.parse({ ...t, mode: 'live', riskAvailable: false, pMiss: null })
+  const pending = tripSchema.parse({ ...t, mode: 'live', source: 'live', riskAvailable: false, pMiss: null })
   const initial = record({ samples: [] }, pending, 'normal')
   expect(initial.samples).toHaveLength(0)
-  const red = tripSchema.parse({ ...t, mode: 'live', riskAvailable: true, state: 'RED', pMiss: 1,
+  const red = tripSchema.parse({ ...t, mode: 'live', source: 'live', riskAvailable: true, state: 'RED', pMiss: 1,
     leg2: { ...t.leg2, departureAssumed: true, delayMin: 0, assumptionReason: 'not_started' } })
   const alerted = record(initial, red, 'normal')
   expect(alerted.notice?.state).toBe('RED')

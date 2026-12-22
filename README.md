@@ -1,16 +1,20 @@
 # Fog Mode
 
-**Predictive rail connection alerts with a live railway map.**
+**Rail connection risk demo with an interactive railway map.**
 
 Fog Mode monitors a two-train journey and warns passengers when a missed connection is likely — accounting for patchy or frozen train updates, right-skewed delay drift, and rider-specific platform transfer times. Built for **Winter Hacks by WeMakeDevs (AWS track)**.
 
-> **Important:** Train telemetry, positions, and later replacement departures (`L3`–`L5`) are **simulated**. Risk probabilities and walking times are illustrative, not calibrated operational forecasts. Confirm actual schedules and platforms with official railway announcements.
+> **In the default demo**, train telemetry, positions, and later replacement departures (`L3`–`L5`) are **simulated**. Risk probabilities and walking times are illustrative, not calibrated operational forecasts. Confirm actual schedules and platforms with official railway announcements.
 
 | Amber — Uncertain connection (42%) | Red — Likely miss (87%) |
 | :---: | :---: |
 | ![Fog Mode Amber state on the Belagavi to Bengaluru corridor](web/screenshots/phase4-amber.png) | ![Fog Mode Red state on the Belagavi to Bengaluru corridor](web/screenshots/phase4-red.png) |
 
 ---
+
+## Current production hosting
+
+The [live application](https://j1utcpapji.execute-api.ap-south-1.amazonaws.com/) serves the frontend and API from one HTTPS origin. The frontend hosting, static paths and shared HTTP Basic Auth are managed outside [the SAM template](backend/template.yaml), which defines the backend API with `AWS_IAM` at `/dev`. See [Production deployment](docs/PRODUCTION_DEPLOYMENT.md) for current routes, manual releases, read-only smoke checks and rollback. The per-user checklist below describes future work.
 
 ## Why Fog Mode?
 
@@ -63,10 +67,10 @@ flowchart LR
 | Service | Role |
 | --- | --- |
 | **EventBridge Scheduler** | Triggers `poller` every minute (`rate(1 minute)`). Each trip is due every 5 minutes when far away and every 1 minute within 25 minutes of arrival. |
-| **AWS Lambda (Python 3.12)** | `create-trip`, `trip-state`, `simulator`, `poller`, `evaluate`, and `seed` handlers. |
+| **AWS Lambda (Python 3.12)** | `planner`, `create-trip`, `trip-state`, `simulator`, `poller`, `evaluate`, and `seed` handlers. |
 | **Amazon DynamoDB** | `Trips` (with `DueTrips` GSI sharded across `simulated#0`–`simulated#7`), `FeedCache` (with TTL & poller lease lock), `Stations`, and `Timetable`. On-demand billing. |
 | **Amazon API Gateway** | REST API authenticated with `AWS_IAM`, throttled at 5 req/s (burst 10). |
-| **Amazon SNS** | Email alerts filtered by `tripId` message attribute. Optional `AlertEmailHashes` allowlist parameter controls who can subscribe. |
+| **Amazon SNS** | Email is off by default. When enabled, alerts are filtered by `tripId` and new recipients require approval via `AlertEmailHashes`. |
 | **CloudWatch Logs** | 7-day log retention for all Lambda functions. |
 
 ---
@@ -156,7 +160,7 @@ Open `http://127.0.0.1:5174/`. Try creating the default trip, clicking **+12 min
      --no-fail-on-empty-changeset
    ```
 
-   Seed the `Stations` and `Timetable` tables by invoking `SeedFunctionName` from the stack outputs. To enable new SNS email subscriptions, pass comma-separated SHA-256 hashes of approved lowercase addresses via `AlertEmailHashes`.
+   Seed the `Stations` and `Timetable` tables by invoking `SeedFunctionName` from the stack outputs. Keep email disabled for development. See the [backend opt-in requirements](backend/README.md#signed-demo) for a separately authorized shared demo.
 
 2. **Start the loopback IAM signing proxy** (forwards allowlisted API calls on `:3002`):
 
@@ -180,8 +184,11 @@ Full deployment, SSO role setup, terminal demo (`scripts/demo.sh`), and cleanup 
 
 ## API Overview
 
+These paths are relative to the API base. All operations require a request identity. Each trip belongs to its creator. Missing identity returns 401, and requests for another owner’s trip or a legacy trip without an owner return 403. A shared gateway identity gives all its users the same access. See the [trip contract](backend/README.md#trip-contract).
+
 | Method & Path | Purpose |
 | --- | --- |
+| `POST /planner/trains` | Search train options for a station pair and date when the planner is enabled. |
 | `POST /create-trip` | Create a trip with both legs (Unix seconds), `originId`/`interchangeId`/`destinationId` (defaults: `BGM`/`UBL`/`SBC`), `riderProfile`, and optional `email`. |
 | `GET /trip-state/{tripId}` | Fetch the current snapshot (`state`, `pMiss`, `dataAgeMin`, `dataStale`, leg positions, `nextServices`). Reading does not advance simulation. |
 | `POST /sim/delay` | Adjust delay (`tripId`, `addMinutes` in `[-120, 120]`). Passing `0` triggers a fresh evaluation. |
@@ -193,6 +200,8 @@ See [`backend/contract/trip-state.example.json`](backend/contract/trip-state.exa
 ---
 
 ## Testing & CI Checks
+
+See [web checks](web/README.md#checks) for playback and mobile tests and the [backend contract](backend/README.md#trip-contract) for payloads. Neither CI workflow deploys infrastructure. Keep AWS credentials, signing keys, passwords and session tokens out of the repository, browser bundle and all Vite variables.
 
 GitHub Actions workflows run backend and frontend checks automatically (see [`.github/workflows/backend.yml`](.github/workflows/backend.yml) and [`.github/workflows/web.yml`](.github/workflows/web.yml)).
 
@@ -266,7 +275,7 @@ Demo recordings are available in [`web/recordings/Fog-Mode-Backup.mp4`](web/reco
 
 ## Limitations & Data Attribution
 
-- **Simulated data only:** All positions, delays, staleness events, and replacement trains are simulated; no live rail feed is connected.
+- **Default simulation** uses invented reports, positions and later trains. Offline replay is synthetic. Optional provider modes require separate configuration and verification. Walking times and probabilities remain illustrative.
 - **Single-operator local proxy:** `cloud_proxy.py` is intended for one trusted local operator. Public multi-user deployments require proper per-user auth.
 - **Demo-scale polling & delivery:** SNS email delivery is at-least-once and filter updates can take up to 15 minutes (AWS documentation). An abrupt crash between a conditional write and SNS publish would require a durable outbox for guaranteed recovery.
 - **Station directory:** Derived from open datasets — not an official complete list of currently operating Indian Railways stations. See [`web/public/data/credits.html`](web/public/data/credits.html) for full attribution:
@@ -279,3 +288,15 @@ Demo recordings are available in [`web/recordings/Fog-Mode-Backup.mp4`](web/reco
 
 - **Cloud & Backend:** AWS (EventBridge Scheduler, Lambda, DynamoDB, SNS, API Gateway, CloudWatch, IAM), AWS SAM, Python 3.12, `boto3`, `pytest`, `moto`
 - **Frontend & Map:** React 19, TypeScript, Vite 7, Tailwind CSS 4, MapLibre GL JS 5, Turf.js, Fuse.js, Recharts, Zustand, Zod, Vitest, Playwright
+
+## Release checklist for operators
+
+The public HTTPS origin and authentication layer are managed outside this repository. Shared Basic Auth provides shared demo access only. Leave the live environment unchanged while testing a separate staging stack.
+
+1. **Protect the public origin.** Require a per-user session through Cognito or another OIDC provider. Verify issuer, client audience, signature, expiration and session validity on the server. Use secure, HTTP-only session cookies, same-origin checks and CSRF protection for writes. Enforce request limits per user. Clear the app on logout. Keep the loopback development proxy private.
+2. **Configure the trusted signer.** Give a dedicated, same-account service role permission to invoke only the six [demo API operations](backend/template.yaml) on the intended stage. Only the authenticated proxy should be able to assume it. Strip every incoming `X-Fog-Subject` header and send a single, stable opaque identifier for the verified issuer and subject, 16–128 URL-safe letters, digits, underscores or hyphens. Use a server-side user mapping. Never use email or an ID supplied by the browser. Include the header in the server-side SigV4 signature.
+3. **Enable proxy-supplied identity.** Set the SAM parameter `TrustedProxyRoleName` to that role's name. The handler checks [API Gateway's IAM caller ARN](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-mapping-template-reference.html) against the [assumed role session](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html) and stores the subject only on the trip row. Verify the ARN shape in staging. With an empty parameter the backend uses the authenticated API request context. Callers sharing a gateway principal share ownership. Legacy trips without an owner are inaccessible. The static `mock` example requires authentication and contains no user data. Restrict direct Lambda invocation to trusted services.
+4. **Route requests.** Serve `web/dist/index.html` at `/` and preserve `/assets/*`, `/data/*` and `/favicon.svg`. Cache hashed assets, revalidate HTML and station data, and disable caching for all API responses. The optional planner uses `/api/planner/trains`. The default build calls `/api/create-trip`, `/api/trip-state/{tripId}` and `/api/sim/{delay,freeze,reset}`. Strip only `/api`, prefix the SAM stage `/dev` once, then sign for `execute-api`. Keep `AWS_IAM` enabled. Preserve API status codes and JSON on errors. Do not use a single-page fallback for API paths. If the existing origin uses unprefixed API paths, keep the aliases and configure HTTP mode with `VITE_API_BASE_URL=/`.
+5. **Review the staging change set.** Check IAM, table retention, schedule, alarm costs and deployment outputs before any approved rollout. Leave `EnableEmailAlerts=false` and `VITE_ENABLE_EMAIL_ALERTS=false`. Per-user mode always disables the shared SNS workflow. Avoid logging request bodies, identity headers or credentials. Seed the isolated station and timetable tables once. Verify the scheduler advances due trips and select a separate operational destination for the [API 5XX](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-metrics-and-dimensions.html) and poller error alarms. They have no notification actions by default.
+6. **Test before release.** Verify the root, assets, station data and authenticated API over HTTPS. With two accounts, test create, read, delay, freeze and reset. Confirm missing identities return 401, cross-user reads and writes return 403, and expired sessions stop polling. Check simulated labels, stale data and Clear → Amber → Red → Reset. Load-test the existing five requests/second stage limit and serial poller before expanding access. Monitor throttling, poll duration and failed ticks. No rail safety or availability guarantees are implied.
+7. **Roll back safely.** Keep the previous static build and stack template. Restore compatible versions together while keeping identity checks enabled and email disabled. Do not switch public traffic to shared mode to recover access. Review data migration separately if historical trips must be retained.

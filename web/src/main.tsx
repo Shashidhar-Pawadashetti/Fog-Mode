@@ -100,7 +100,7 @@ function App() {
       </nav>
       {network && <StationSearch network={network} label="Search stations" onSelect={useRail.getState().select}/>}
       <div className="flex items-center gap-4">
-        <span className="feed">Source: {sourceLabel}{trip && <> · {trip.mode === 'replay' ? 'Synthetic replay' : trip.mode === 'hybrid' ? 'What-if (simulated overlay)' : trip.mode === 'live' ? 'Live data' : 'Simulated'}</>}</span>
+        <span className="feed">{trip?.mode === 'replay' ? 'Replay' : trip?.mode === 'hybrid' ? 'What-if' : trip?.mode === 'live' ? 'Provider' : 'Simulated'} · {sourceLabel}</span>
         <button className="square theme" aria-label={dark ? 'Light mode' : 'Dark mode'} onClick={() => toggle('dark')}>
           {dark ? <Sun size={19}/> : <Moon size={19}/>}
         </button>

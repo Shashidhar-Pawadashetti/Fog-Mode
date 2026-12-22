@@ -37,10 +37,10 @@ export function Reported({map,line,trip,hub}:{map:Map;line:LineString;trip:TripS
     markers.current.forEach((m,i)=>{
       const el=m.getElement()
       el.dataset.km=end[i].toFixed(3)
-      el.dataset.fix=i?'reported':live?'live':'estimated'
+      el.dataset.fix=i?'onward':live?'live':'estimated'
       el.dataset.cone=String(i?0:cone.features.length)
       el.firstElementChild!.textContent=i?b.train:a.train+' · '+((a.delayMin ?? 0)>0?'+':'')+(a.delayMin ?? 0)+'m'
-      el.title=(i?b.train+' · Simulated position':a.train+' · '+(real ? (live?'Provider-reported fix, projected on track':'Estimated projection') : 'Simulated position')+' · '+trip.dataAgeMin+' min old')+' · '+end[i].toFixed(2)+' km'
+      el.title=(i?b.train+' · Simulated position':a.train+' · '+(trip.source === 'live' ? (live?'Provider-reported fix, projected on track':'Estimated projection') : 'Simulated position')+' · '+trip.dataAgeMin+' min old')+' · '+end[i].toFixed(2)+' km'
       el.setAttribute('aria-label',el.title)
     })
     const start=performance.now()
@@ -53,6 +53,6 @@ export function Reported({map,line,trip,hub}:{map:Map;line:LineString;trip:TripS
     }
     animate(start)
     return ()=>{cancelAnimationFrame(frame);map.off('style.load',apply)}
-  },[trip,track,hub,map,count,real])
+  },[trip,track,hub,map,count])
   return null
 }

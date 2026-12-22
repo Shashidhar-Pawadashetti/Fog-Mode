@@ -103,7 +103,7 @@ header nav button[aria-pressed=true], .profile-options button[aria-pressed=true]
   header nav { gap: 0; padding: 3px; }
   header nav button { padding: 8px; font-size: 11px; }
   header .feed { position: absolute; top: 60px; right: 23px; z-index: 1; pointer-events: none; font-size: 10px; }
-  .search input { padding-right: 101px; }
+  .search input { padding-right: 126px; }
   .journey, .journey.folded { width: calc(100% - 24px); max-height: calc(100% - 90px); }
   .journey .j-head { padding: 12px 15px; }
   .j-head strong { font-size: 16px; }

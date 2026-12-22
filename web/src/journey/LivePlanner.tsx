@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { createLiveTrip, searchTrains, type TrainOption } from '../api/create'
 import { demoRoute, type RiderProfile, type TripRoute } from '../api/contract'
-import { integration } from '../api/service'
+import { emailAlerts, integration } from '../api/service'
 import { follow } from '../api/watch'
 import { StationSearch } from '../StationSearch'
 import { useRail, type Network } from '../rail'
@@ -77,7 +77,7 @@ export function LivePlanner({network}: {network: Network}) {
         <label>Rider<select value={profile} onChange={e=>setProfile(e.target.value as RiderProfile)}>
           <option value="normal">Normal</option><option value="luggage">Luggage</option><option value="step-free">Step-free</option>
         </select></label>
-        {mode==='live' && <label>Approved email (optional)<input type="email" value={email} onChange={e=>setEmail(e.target.value)}/></label>}
+        {emailAlerts && mode==='live' && <label>Approved email (optional)<input type="email" value={email} onChange={e=>setEmail(e.target.value)}/></label>}
         <p className="hint">{integration ? 'Trains 90001–90003, times and delays are invented. Synthetic replay makes no provider calls and sends no email.' : 'RailRadar supplies timetables and train reports. Independent of Indian Railways. Walking assumptions are not surveyed nationwide. What-if uses simulated added delay and sends no emails.'}</p>
         <button className="primary" type="submit" disabled={!valid || busy}>Start monitoring</button>
         {busy && <p role="status">Loading train data…</p>}

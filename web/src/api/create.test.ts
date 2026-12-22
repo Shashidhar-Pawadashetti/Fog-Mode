@@ -1,5 +1,5 @@
 import { it, expect, vi, afterEach } from 'vitest'
-import { requestFor, createTrip } from './create'
+import { requestFor, createTrip, createLiveTrip } from './create'
 import { httpService, mockService } from './service'
 afterEach(() => {vi.unstubAllGlobals()})
 
@@ -36,4 +36,16 @@ it('sends all three selected station codes and rejects duplicate stops', () => {
   const route = { originId: 'NDLS', interchangeId: 'HWH', destinationId: 'MAS' }
   expect(requestFor('normal',100,10,20,'',route)).toMatchObject(route)
   expect(() => requestFor('normal',100,10,20,'',{ ...route, originId: 'HWH' })).toThrow('different')
+})
+
+it('blocks email submission by default before making an API request', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  await expect(createTrip('normal', 10, 20, 'rider@example.org')).rejects.toThrow('disabled')
+  const route = {originId:'BGM', interchangeId:'UBL', destinationId:'SBC'}
+  const date = '2026-12-01'
+  const train = {train:'90001', name:'Fixture', journeyDate:date, scheduledDepartureEpoch:100, scheduledArrivalEpoch:200}
+  await expect(createLiveTrip('live', route, 'normal', train, date, {...train, train:'90002'}, date,
+    'rider@example.org')).rejects.toThrow('disabled')
+  expect(fetcher).not.toHaveBeenCalled()
 })

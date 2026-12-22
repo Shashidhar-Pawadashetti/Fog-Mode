@@ -67,7 +67,7 @@ export function Profiles({ value, change }: { value: RiderProfile; change: (p: R
         </button>
       })}
     </div>
-    <p className="hint"><b>{profile.walk} min walk + {profile.buffer} min buffer</b> · Static baseline only. Backend risk uses a probabilistic model.<br/>{profile.note}</p>
+    <p className="hint"><b>{profile.walk} min walk + {profile.buffer} min buffer</b> · Walking times and risk are illustrative. Check official railway updates.<br/>{profile.note}</p>
   </div>
 }
 

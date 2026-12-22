@@ -2,6 +2,16 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: Fog Mode backend - simulated by default, opt-in RailRadar
 Parameters:
+  TrustedProxyRoleName:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9_+=,.@-]{1,64}$'
+    Description: Same-account signing role for per-user mode. Empty keeps shared demo access.
+  EnableEmailAlerts:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Allow SNS subscriptions and publishing in the shared demo only.
   FeedMode:
     Type: String
     Default: simulated
@@ -59,6 +69,8 @@ Parameters:
     AllowedValues: ['true', 'false']
     Description: Optionally reserve one Lambda slot in addition to the DynamoDB poller lock.
 Conditions:
+  UserMode: !Not [!Equals [!Ref TrustedProxyRoleName, '']]
+  EmailEnabled: !And [!Equals [!Ref EnableEmailAlerts, 'true'], !Not [!Condition UserMode]]
   UseRailRadar: !Not [!Equals [!Ref FeedMode, simulated]]
   CreateDemoRole: !Not [!Equals [!Ref DemoOperatorArn, '']]
   ReservePollerSlot: !Equals [!Ref ReservePollerConcurrency, 'true']
@@ -70,6 +82,11 @@ Globals:
     MemorySize: 256
     Environment:
       Variables:
+        TRUSTED_PROXY_ROLE_ARN: !If
+          - UserMode
+          - !Sub 'arn:${AWS::Partition}:sts::${AWS::AccountId}:assumed-role/${TrustedProxyRoleName}'
+          - ''
+        ENABLE_EMAIL_ALERTS: !If [EmailEnabled, 'true', 'false']
         FEED_MODE: !Ref FeedMode
         RAILRADAR_KEY_PARAMETER: !Ref RailRadarKeyParameter
         RAILRADAR_BILLING_PERIOD: !Ref RailRadarBillingPeriod
@@ -85,6 +102,7 @@ Resources:
   FogApi:
     Type: AWS::Serverless::Api
     Properties:
+      Name: !Ref AWS::StackName
       StageName: dev
       Mode: overwrite
       Auth:
@@ -197,8 +215,9 @@ Resources:
             - Effect: !If [UseRailRadar, Allow, Deny]
               Action: ssm:GetParameter
               Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
-        - DynamoDBCrudPolicy:
-            TableName: !Ref FeedCache
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+              Resource: !GetAtt FeedCache.Arn
       Events:
         Search:
           Type: Api
@@ -217,8 +236,8 @@ Resources:
       Handler: app.create_handler
       Environment:
         Variables:
-          ALERT_EMAIL_HASHES: !Ref AlertEmailHashes
-          ALERT_TOPIC_ARN: !Ref Alerts
+          ALERT_TOPIC_ARN: !If [EmailEnabled, !Ref Alerts, !Ref 'AWS::NoValue']
+          ALERT_EMAIL_HASHES: !If [EmailEnabled, !Ref AlertEmailHashes, !Ref 'AWS::NoValue']
       Policies:
         - Statement:
             - Effect: !If [UseRailRadar, Allow, Deny]
@@ -226,23 +245,32 @@ Resources:
               Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
         - Statement:
             - Effect: Allow
-              Action: sns:Subscribe
-              Resource: !Ref Alerts
-              Condition:
-                StringEquals:
-                  sns:Protocol: email
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt Trips.Arn
             - Effect: Allow
-              Action:
-                - sns:ListSubscriptionsByTopic
-                - sns:GetSubscriptionAttributes
-                - sns:SetSubscriptionAttributes
-              Resource: !Ref Alerts
-        - DynamoDBCrudPolicy:
-            TableName: !Ref Trips
-        - DynamoDBCrudPolicy:
-            TableName: !Ref FeedCache
-        - DynamoDBReadPolicy:
-            TableName: !Ref Stations
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+              Resource: !GetAtt FeedCache.Arn
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt Stations.Arn
+            - !If
+              - EmailEnabled
+              - Effect: Allow
+                Action: sns:Subscribe
+                Resource: !Ref Alerts
+                Condition:
+                  StringEquals:
+                    sns:Protocol: email
+              - !Ref 'AWS::NoValue'
+            - !If
+              - EmailEnabled
+              - Effect: Allow
+                Action:
+                  - sns:ListSubscriptionsByTopic
+                  - sns:GetSubscriptionAttributes
+                  - sns:SetSubscriptionAttributes
+                Resource: !Ref Alerts
+              - !Ref 'AWS::NoValue'
       Events:
         Create:
           Type: Api
@@ -260,12 +288,10 @@ Resources:
     Properties:
       Handler: app.state_handler
       Policies:
-        - DynamoDBReadPolicy:
-            TableName: !Ref Trips
-        - DynamoDBReadPolicy:
-            TableName: !Ref FeedCache
-        - DynamoDBReadPolicy:
-            TableName: !Ref Stations
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: [!GetAtt Trips.Arn, !GetAtt FeedCache.Arn, !GetAtt Stations.Arn]
       Events:
         State:
           Type: Api
@@ -287,12 +313,15 @@ Resources:
             - Effect: !If [UseRailRadar, Allow, Deny]
               Action: ssm:GetParameter
               Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
-        - DynamoDBCrudPolicy:
-            TableName: !Ref Trips
-        - DynamoDBCrudPolicy:
-            TableName: !Ref FeedCache
-        - DynamoDBReadPolicy:
-            TableName: !Ref Stations
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt Trips.Arn
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+              Resource: !GetAtt FeedCache.Arn
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt Stations.Arn
         - LambdaInvokePolicy:
             FunctionName: !Ref EvaluateFunction
       Environment:
@@ -320,31 +349,39 @@ Resources:
               Action: ssm:GetParameter
               Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
         - Statement:
+            - !If
+              - EmailEnabled
+              - Effect: Allow
+                Action:
+                  - sns:ListSubscriptionsByTopic
+                  - sns:GetSubscriptionAttributes
+                  - sns:SetSubscriptionAttributes
+                Resource: !Ref Alerts
+              - !Ref 'AWS::NoValue'
             - Effect: Allow
-              Action:
-                - sns:ListSubscriptionsByTopic
-                - sns:GetSubscriptionAttributes
-                - sns:SetSubscriptionAttributes
-              Resource: !Ref Alerts
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt Trips.Arn
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+              Resource: !GetAtt FeedCache.Arn
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt Stations.Arn
             - Effect: Allow
               Action: dynamodb:Query
               Resource: !Sub '${Trips.Arn}/index/DueTrips'
             - Effect: Allow
-              Action:
-                - dynamodb:GetItem
-                - dynamodb:PutItem
-              Resource: !GetAtt Trips.Arn
-        - DynamoDBCrudPolicy:
-            TableName: !Ref FeedCache
-        - DynamoDBReadPolicy:
-            TableName: !Ref Stations
-        - DynamoDBReadPolicy:
-            TableName: !Ref Timetable
-        - SNSPublishMessagePolicy:
-            TopicName: !GetAtt Alerts.TopicName
+              Action: dynamodb:Query
+              Resource: !GetAtt Timetable.Arn
+            - !If
+              - EmailEnabled
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref Alerts
+              - !Ref 'AWS::NoValue'
       Environment:
         Variables:
-          ALERT_TOPIC_ARN: !Ref Alerts
+          ALERT_TOPIC_ARN: !If [EmailEnabled, !Ref Alerts, !Ref 'AWS::NoValue']
       ReservedConcurrentExecutions: !If [ReservePollerSlot, 1, !Ref 'AWS::NoValue']
       Events:
         Tick:
@@ -364,19 +401,25 @@ Resources:
     Properties:
       Handler: app.evaluate_handler
       Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref Trips
-        - DynamoDBReadPolicy:
-            TableName: !Ref FeedCache
-        - DynamoDBReadPolicy:
-            TableName: !Ref Stations
-        - DynamoDBReadPolicy:
-            TableName: !Ref Timetable
-        - SNSPublishMessagePolicy:
-            TopicName: !GetAtt Alerts.TopicName
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt Trips.Arn
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: [!GetAtt FeedCache.Arn, !GetAtt Stations.Arn]
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt Timetable.Arn
+            - !If
+              - EmailEnabled
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref Alerts
+              - !Ref 'AWS::NoValue'
       Environment:
         Variables:
-          ALERT_TOPIC_ARN: !Ref Alerts
+          ALERT_TOPIC_ARN: !If [EmailEnabled, !Ref Alerts, !Ref 'AWS::NoValue']
   EvaluateLogs:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -387,15 +430,47 @@ Resources:
     Properties:
       Handler: app.seed_handler
       Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref Stations
-        - DynamoDBCrudPolicy:
-            TableName: !Ref Timetable
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: [!GetAtt Stations.Arn, !GetAtt Timetable.Arn]
   SeedLogs:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub '/aws/lambda/${SeedFunction}'
       RetentionInDays: 7
+  ApiServerErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Fog Mode API returned a server error
+      Namespace: AWS/ApiGateway
+      MetricName: 5XXError
+      Dimensions:
+        - Name: ApiName
+          Value: !Ref AWS::StackName
+        - Name: Stage
+          Value: dev
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  PollerErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Fog Mode poller failed
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref PollerFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
 Outputs:
   DemoRoleArn:
     Condition: CreateDemoRole
