@@ -12,6 +12,12 @@ Fog Mode monitors a two-train journey and warns passengers when a missed connect
 
 ---
 
+## Known limitations
+
+- This hackathon demo simulates train reports, positions and later services. Offline replay uses invented scenarios. Check official railway information before travelling.
+- Walking times and risk probabilities are illustrative. The model has not been calibrated against real passenger outcomes.
+- Shared HTTP Basic Auth cannot distinguish individual riders. The current deployment is unsuitable for production use.
+
 ## Current production hosting
 
 The [live application](https://j1utcpapji.execute-api.ap-south-1.amazonaws.com/) serves the frontend and API from one HTTPS origin. The frontend hosting, static paths and shared HTTP Basic Auth are managed outside [the SAM template](backend/template.yaml), which defines the backend API with `AWS_IAM` at `/dev`. See [Production deployment](docs/PRODUCTION_DEPLOYMENT.md) for current routes, manual releases, read-only smoke checks and rollback. The per-user checklist below describes future work.
