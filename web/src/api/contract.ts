@@ -47,6 +47,7 @@ export const tripSchema = z.object({
     departureAssumed: z.boolean().optional(),
     assumptionReason: z.enum(['not_started', 'no_report']).nullable().optional(),
   }),
+  simulation: z.object({ frozen: z.boolean(), patchy: z.boolean() }).optional(),
   nextServices: z.array(service),
 }).refine(t => {
   if (t.mode === 'live' || t.mode === 'hybrid') return t.source === 'live'
@@ -63,8 +64,8 @@ export type NextService = z.infer<typeof service>
 export type RiderProfile = 'normal' | 'luggage' | 'step-free'
 
 export interface SimulatorRequests {
-  delay: { tripId: string; addMinutes: number }
-  freeze: { tripId: string; freeze: boolean }
+  delay: { tripId: string; addMinutes: number; leg?: 'L1' | 'L2' }
+  freeze: { tripId: string; freeze: boolean; patchy?: boolean }
   reset: { tripId: string }
 }
 

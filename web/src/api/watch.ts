@@ -34,8 +34,9 @@ interface Watch {
   busy:boolean
   problem:string
   frozen:boolean
+  patchy:boolean
 }
-export const useWatch=create<Watch>(()=>({trace:{samples:[]},busy:false,problem:'',frozen:false}))
+export const useWatch=create<Watch>(()=>({trace:{samples:[]},busy:false,problem:'',frozen:false,patchy:false}))
 let sequence=0
 let controller:AbortController|undefined
 let current=''
@@ -48,39 +49,47 @@ function cancel(){
 function publish(t:TripState,reset=false){
   if(t.riderProfile) useJourney.setState({rider:t.riderProfile})
   const journey=useJourney.getState()
-  useWatch.setState({trace:record(reset?{samples:[]}:useWatch.getState().trace,t,journey.rider), problem:''})
+  useWatch.setState({
+    trace:record(reset?{samples:[]}:useWatch.getState().trace,t,journey.rider),
+    problem:'',
+    ...(t.simulation?{frozen:t.simulation.frozen,patchy:t.simulation.patchy}:{}),
+  })
   useJourney.setState({trip:t,loading:false,error:undefined})
 }
 export function follow(t:TripState, id=t.tripId){
   cancel()
   current=id
-  useWatch.setState({busy:false,frozen:false})
+  useWatch.setState({busy:false,frozen:!!t.simulation?.frozen,patchy:!!t.simulation?.patchy})
   publish(t,true)
   timer=setTimeout(refresh,4000)
 }
 export function stop(){
   cancel()
   current=''
-  useWatch.setState({trace:{samples:[]},problem:'',busy:false,frozen:false})
+  useWatch.setState({trace:{samples:[]},problem:'',busy:false,frozen:false,patchy:false})
 }
 export function refresh(){ return command('read') }
-export async function command(action:'read'|'delay'|'reset'|'freeze',minutes=0){
+export async function command(action:'read'|'delay'|'reset'|'freeze'|'patchy',minutes=0,leg:'L1'|'L2'='L1'){
   if (!current || useWatch.getState().busy) return
   const token=cancel()
   const tripId=current
   controller=new AbortController()
-  const freeze=!useWatch.getState().frozen
+  const state=useWatch.getState()
+  const freeze=action==='freeze'?!state.frozen:state.frozen
+  const patchy=action==='patchy'?!state.patchy:state.patchy
   let reset=false
   try{
     if(action!=='read'){
       useWatch.setState({busy:true,problem:''})
-      if(action==='delay') await trips.simulate(action,{tripId,addMinutes:minutes})
-      if(action==='freeze') await trips.simulate(action,{tripId,freeze})
-      if(action==='reset') await trips.simulate(action,{tripId})
+      if(action==='delay') await trips.simulate('delay',{tripId,addMinutes:minutes,...(leg==='L2'?{leg}:{})})
+      if(action==='freeze') await trips.simulate('freeze',{tripId,freeze})
+      if(action==='patchy') await trips.simulate('freeze',{tripId,freeze,patchy})
+      if(action==='reset') await trips.simulate('reset',{tripId})
       if(token!==sequence)return
       reset=action==='reset'
-      if(reset) useWatch.setState({frozen:false,trace:{samples:[]}})
+      if(reset) useWatch.setState({frozen:false,patchy:false,trace:{samples:[]}})
       if(action==='freeze') useWatch.setState({frozen:freeze})
+      if(action==='patchy') useWatch.setState({patchy:patchy})
     }
     const t=await trips.getState(tripId,controller.signal)
     if(token===sequence)publish(t,reset)

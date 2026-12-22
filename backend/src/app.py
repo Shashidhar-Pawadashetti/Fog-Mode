@@ -379,7 +379,7 @@ def create(data, owner):
             "leg2": {"train": label(leg2.get("train"), "train", 20), "scheduledDepartureEpoch": departure,
                      "platform": label(leg2.get("platform", "3"), "platform", 10)},
             "createdAt": t, "expiresAt": departure + 7200, "nextPollEpoch": t,
-            "simDelayMin": 0, "onwardDelayMin": 0, "frozen": False, "pMiss": 0,
+            "simDelayMin": 0, "onwardDelayMin": 0, "frozen": False, "patchy": False, "pMiss": 0,
             "lastAlertState": "CLEAR", "lastAlertEpoch": 0, "streak": 0, "pendingState": None,
             "nextServices": [], "completed": False}
     # Ownership is mandatory now, so record demo alert eligibility separately.
@@ -427,7 +427,9 @@ def view(trip, t=None):
                      "lastReportEpoch": last_report, "positionKm": float(feed.get("positionKm", 0)),
                      "positionIsLive": False},
             "leg2": {"train": trip["leg2"]["train"], "depEpoch": int(trip["leg2"]["scheduledDepartureEpoch"]) + int(trip["onwardDelayMin"]) * 60,
+                     "delayMin": int(trip["onwardDelayMin"]),
                      "platform": trip["leg2"]["platform"], "positionKm": float(station["distanceKm"])},
+            "simulation": {"frozen": bool(trip["frozen"]), "patchy": bool(trip.get("patchy", False))},
             "nextServices": trip.get("nextServices", [])}
 
 
@@ -628,17 +630,29 @@ def simulator(event, owner):
         add = integer(data.get("addMinutes"), "addMinutes")
         if not -120 <= add <= 120:
             raise InvalidRequest("addMinutes must be between -120 and 120")
-        trip["simDelayMin"] = min(180, max(0, int(trip["simDelayMin"]) + add))
+        leg = data.get("leg", "L1")
+        if not isinstance(leg, str) or leg not in {"L1", "L2"}:
+            raise InvalidRequest("leg must be 'L1' or 'L2'")
+        if leg == "L2":
+            if trip["mode"].partition("#")[0] == "hybrid":
+                raise InvalidRequest("What-if delay overlay only applies to leg L1")
+            trip["onwardDelayMin"] = min(180, max(0, int(trip["onwardDelayMin"]) + add))
+        else:
+            trip["simDelayMin"] = min(180, max(0, int(trip["simDelayMin"]) + add))
     elif action == "freeze":
         if not isinstance(data.get("freeze"), bool):
             raise InvalidRequest("freeze must be boolean")
         trip["frozen"] = data["freeze"]
+        if "patchy" in data:
+            if not isinstance(data["patchy"], bool):
+                raise InvalidRequest("patchy must be boolean")
+            trip["patchy"] = data["patchy"]
     elif action == "reset":
         elapsed = t - int(trip["createdAt"])
         trip["leg1"]["scheduledArrivalEpoch"] += elapsed
         trip["leg2"]["scheduledDepartureEpoch"] += elapsed
         trip.update(createdAt=t, expiresAt=int(trip["leg2"]["scheduledDepartureEpoch"]) + 7200,
-                    simDelayMin=0, onwardDelayMin=0, frozen=False, completed=False, state="CLEAR", pMiss=0,
+                    simDelayMin=0, onwardDelayMin=0, frozen=False, patchy=False, completed=False, state="CLEAR", pMiss=0,
                     pendingState=None, streak=0, lastAlertEpoch=0, lastAlertState="CLEAR", nextServices=[])
         trip.pop("amberSinceEpoch", None)
         trip.pop("lastAlertId", None)

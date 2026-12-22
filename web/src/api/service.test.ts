@@ -68,4 +68,20 @@ it('requires matching provider and simulation metadata', async () => {
   expect(tripSchema.safeParse({ ...t, mode: 'live', source: 'live' }).success).toBe(true)
   expect(tripSchema.safeParse({ ...t, leg1: { ...t.leg1, positionIsLive: true } }).success).toBe(false)
   expect(tripSchema.safeParse({ ...t, riderProfile: 'invalid' }).success).toBe(false)
+  expect(tripSchema.safeParse({ ...t, simulation: { frozen: false, patchy: true } }).success).toBe(true)
+  expect(tripSchema.safeParse({ ...t, simulation: { frozen: 'no', patchy: false } }).success).toBe(false)
+})
+
+it('sends optional leg and patchy flags to the simulator endpoints', async () => {
+  const api = httpService('/state/{tripId}', '/api')
+  const fetcher = vi.fn().mockImplementation(async () => new Response(null, { status: 204 }))
+  vi.stubGlobal('fetch', fetcher)
+  await api.simulate('delay', { tripId: 't1', addMinutes: 15, leg: 'L2' })
+  await api.simulate('freeze', { tripId: 't1', freeze: false, patchy: true })
+  expect(fetcher).toHaveBeenNthCalledWith(1, '/api/sim/delay', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ tripId: 't1', addMinutes: 15, leg: 'L2' }),
+  }))
+  expect(fetcher).toHaveBeenNthCalledWith(2, '/api/sim/freeze', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ tripId: 't1', freeze: false, patchy: true }),
+  }))
 })

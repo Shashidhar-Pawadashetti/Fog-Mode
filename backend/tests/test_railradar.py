@@ -227,6 +227,8 @@ def test_hybrid_overlay_is_explicit_and_no_email(provider):
     assert result["reportedDelayMin"] == 23 and result["overlayDelayMin"] == 14
     with pytest.raises(ValueError, match="do not send email"):
         app.create({**request("hybrid"), "email":"test@example.org"}, owner="principal:test-rider")
+    rejected = app.simulator_handler(event({"tripId": trip["tripId"], "addMinutes": 10, "leg": "L2"}, "delay"), None)
+    assert rejected["statusCode"] == 400
 
 
 def test_live_mode_fails_closed_without_opt_in(provider, monkeypatch):
