@@ -78,6 +78,23 @@ Lambda loads the compact `src/stations.json` lookup once per execution environme
 
 Amber requires two qualifying observations at least 60 seconds apart. Only escalation above the last published severity bypasses the 300-second cooldown. A Red → Amber risk-decrease or return-to-Clear recovery notice waits until the first eligible evaluation at least 300 seconds after the last publish, if it is still current. Obsolete pending recoveries are discarded if risk rises again, and changes in recommended services at the same non-Clear severity also wait. The displayed risk updates immediately. Reset intentionally clears alert history; use a negative delay or the Recover button, not Reset, to demonstrate recovery. A report becomes stale at five minutes. The model increases uncertainty as the report ages and counts remaining simulated stops from the last position. Red exit probabilities are 40% for normal, 35% for luggage and 30% for step-free.
 
+## Simulated risk replay
+
+From the repository root run `python backend/scripts/replay_risk.py`. It imports only the local risk model and Python standard library. The deterministic replay uses seed 42, 2,000 draws, one remaining stop and the demo interchange walking assumptions. No provider or AWS access is needed.
+
+Each scenario has six observations one minute apart, starting ten minutes before planned arrival. Inbound delay is steady at 12 minutes, jumps from 1 to 21 after three readings, or freezes at 6 while the actual simulated delay grows to 19. In the late-onward case the inbound delay is 17 minutes and a 15-minute onward delay becomes visible at reading three. Run each against planned gaps of 12, 16, 20, 24, 28 and 32 minutes for each profile.
+
+Ground truth in this exercise is invented. A connection is missed if final inbound delay plus a fixed transfer (6, 8 or 10 minutes respectively) exceeds planned gap plus final onward delay. Any Red during a made connection counts as one false alarm, even if risk later falls. A missed connection with no Red counts as one missed Red. Amber alone does not count. The comparison uses the web history rule, observed inbound delay strictly above 10, 15 or 20 minutes respectively.
+
+| Profile | Cases | Fog false alarms | Fog missed Reds | Fixed false alarms | Fixed missed Reds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Normal | 24 | 3 | 3 | 12 | 4 |
+| Luggage | 24 | 5 | 2 | 7 | 6 |
+| Step-free | 24 | 4 | 3 | 1 | 8 |
+| Total | 72 | 12 | 8 | 20 | 18 |
+
+Of 72 cases, 34 missed the connection. All eight missed Reds occurred during the frozen feed. Eleven of twelve false alarms preceded a later onward delay. Step-free incurred more false alarms than the fixed rule. We kept thresholds unchanged because these fixtures lack independent real outcomes and the cost of a false alarm relative to a miss is unknown. These counts describe the fixtures only.
+
 ## Deploy and seed
 
 Use your deployment profile in place of `fog-deploy` and set `DEMO_OPERATOR_ARN` to the IAM role ARN for the trusted SSO operator. These commands create AWS resources and start scheduled work. Run in `backend` after building.
