@@ -10,11 +10,13 @@ import app
 @pytest.fixture
 def resources(monkeypatch):
     monkeypatch.delenv("TRUSTED_PROXY_ROLE_ARN", raising=False)
+    monkeypatch.delenv("REQUIRE_UNIQUE_IDENTITY", raising=False)
     monkeypatch.delenv("ENABLE_EMAIL_ALERTS", raising=False)
     with mock_aws():
         monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-south-1")
         db = boto3.resource("dynamodb")
         for env, name, pk, sk in [
+            ("ALERT_OUTBOX_TABLE", "AlertOutbox", "eventId", None),
             ("TRIPS_TABLE", "Trips", "tripId", None),
             ("FEED_TABLE", "FeedCache", "trainKey", None),
             ("STATIONS_TABLE", "Stations", "stationId", None),
@@ -27,6 +29,15 @@ def resources(monkeypatch):
                 fields.append({"AttributeName": sk, "AttributeType": "N"})
                 keys.append({"AttributeName": sk, "KeyType": "RANGE"})
             indexes = {}
+            if name == "AlertOutbox":
+                fields.extend([{"AttributeName": "queue", "AttributeType": "S"},
+                               {"AttributeName": "dueAt", "AttributeType": "N"}])
+                indexes["GlobalSecondaryIndexes"] = [{
+                    "IndexName": "DueAlerts",
+                    "KeySchema": [{"AttributeName": "queue", "KeyType": "HASH"},
+                                  {"AttributeName": "dueAt", "KeyType": "RANGE"}],
+                    "Projection": {"ProjectionType": "KEYS_ONLY"},
+                }]
             if name == "Trips":
                 fields.extend([{"AttributeName": "mode", "AttributeType": "S"},
                                {"AttributeName": "nextPollEpoch", "AttributeType": "N"}])
@@ -299,7 +310,7 @@ def test_cooldown_delivers_escalated_red_immediately_once(publish, clock, monkey
     assert publish.call_count == 3
 
 
-def test_publish_failure_restores_reservation_and_retries_after_arrival(publish, clock, monkeypatch):
+def test_outbox_retries_after_arrival_without_reopening_the_trip(publish, clock, monkeypatch):
     monkeypatch.setenv("ALERT_COOLDOWN_SECONDS", "3000")
     tid = new_trip()["tripId"]
     sim(tid, "delay", addMinutes=12)
@@ -309,13 +320,14 @@ def test_publish_failure_restores_reservation_and_retries_after_arrival(publish,
     clock[0] += 2200
     publish.side_effect = ClientError({"Error": {"Code": "InternalError"}}, "Publish")
     result = app.simulator_handler(event({"tripId": tid, "addMinutes": 15}, "delay"), None)
-    assert result["statusCode"] == 503
+    assert result["statusCode"] == 200  # Simulator change and alert are committed.
     failed = app.trip_by_id(tid)
     assert failed["lastAlertState"] == "AMBER" and failed["lastAlertEpoch"] == amber["lastAlertEpoch"]
-    assert failed["pendingAlert"]["state"] == "RED" and not failed["completed"]
-    assert failed["nextPollEpoch"] == clock[0]
+    assert failed["pendingAlert"]["state"] == "RED" and failed["completed"]
+    assert "nextPollEpoch" not in failed
     publish.side_effect = None
-    assert app.poller({}, None)["processed"] == 1
+    clock[0] += 60
+    assert app.poller({}, None)["processed"] == 0
     delivered = app.trip_by_id(tid)
     assert delivered["completed"] and "pendingAlert" not in delivered
     attempts = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]
@@ -332,10 +344,15 @@ def test_publish_failure_cannot_overwrite_concurrent_reset(publish, clock):
 
     publish.side_effect = reset_during_send
     result = app.simulator_handler(event({"tripId": tid, "addMinutes": 27}, "delay"), None)
-    assert result["statusCode"] == 503
+    assert result["statusCode"] == 200  # Simulator change and alert are committed.
     trip = app.trip_by_id(tid)
     assert trip["state"] == trip["lastAlertState"] == "CLEAR"
     assert "pendingAlert" not in trip
+    clock[0] += 60
+    app.poller({}, None)
+    assert publish.call_count == 1
+    key = {"eventId": json.loads(publish.call_args.kwargs["Message"])["eventId"]}
+    assert app.load("ALERT_OUTBOX_TABLE", key)["status"] == "CANCELLED"
 
 
 def test_mock_matches_shared_contract():
@@ -406,26 +423,30 @@ def test_user_mode_enforces_signer_and_ownership(resources, monkeypatch, clock):
     signer = "arn:aws:sts::123456789012:assumed-role/fog-proxy"
     monkeypatch.setenv("TRUSTED_PROXY_ROLE_ARN", signer)
     monkeypatch.setenv("ENABLE_EMAIL_ALERTS", "true")
-    alice, bob = "alice_example_1234", "bob_example_123456"
+    monkeypatch.setenv("REQUIRE_UNIQUE_IDENTITY", "true")
+    alice, bob = "a" * 32, "b" * 32
 
     def signed(request, subject=alice):
-        return {**request, "headers": {"X-Fog-Subject": subject},
-                "requestContext": {"identity": {"userArn": signer + "/session"}}}
+        return {**request, "headers": {"X-Fog-Subject": bob, "Authorization": "Basic private-fixture"},
+                "multiValueHeaders": {"x-fog-subject": [bob]},
+                "requestContext": {"identity": {"userArn": signer + "/fog-" + subject}}}
 
     request = signed(event({**valid_request(), "ownerId": bob}))
     assert app.create_handler(event(valid_request()), None)["statusCode"] == 401
-    for headers in ({}, {"X-Fog-Subject": " "}):
-        assert app.create_handler({**request, "headers": headers}, None)["statusCode"] == 401
-    for bad in ({"multiValueHeaders": {"x-fog-subject": [alice, bob]}},
-                {"requestContext": {"identity": {"userArn": signer + "-other/session"}}}):
-        assert app.create_handler({**request, **bad}, None)["statusCode"] == 403
+    for caller in (signer + "/session", signer + "-other/fog-" + alice, signer + "/fog-short",
+                   signer + "/fog-" + alice + "/extra"):
+        forged = {**request, "requestContext": {"identity": {"userArn": caller}}}
+        assert app.create_handler(forged, None)["statusCode"] == 403
+    # The correct signer needs no client headers, even when creating a trip.
+    request.pop("headers")
+    request.pop("multiValueHeaders")
     email_request = signed(event({**valid_request(), "email": "demo@example.org"}))
     assert app.create_handler(email_request, None)["statusCode"] == 400
     result = app.create_handler(request, None)
     assert result["statusCode"] == 200 and alice not in result["body"]
     assert json.loads(result["body"])["riderProfile"] == "normal"
     tid = json.loads(result["body"])["tripId"]
-    assert app.trip_by_id(tid)["ownerId"] == alice
+    assert app.trip_by_id(tid)["ownerId"] == "proxy:" + alice
     read = {"pathParameters": {"tripId": tid}}
     assert app.state_handler(signed(read), None)["statusCode"] == 200
     assert app.state_handler(signed(read, bob), None)["statusCode"] == 403
@@ -435,7 +456,7 @@ def test_user_mode_enforces_signer_and_ownership(resources, monkeypatch, clock):
         assert app.simulator_handler(signed(change, bob), None)["statusCode"] == 403
     assert app.trip_by_id(tid)["version"] == 0
     assert app.simulator_handler(signed(change), None)["statusCode"] == 200
-    assert app.trip_by_id(tid)["ownerId"] == alice
+    assert app.trip_by_id(tid)["ownerId"] == "proxy:" + alice
     monkeypatch.delenv("TRUSTED_PROXY_ROLE_ARN")
     assert app.state_handler(read, None)["statusCode"] == 401
 
@@ -525,6 +546,73 @@ def test_iam_request_context_supplies_owner_when_no_authorizer(resources):
     assert app.trip_by_id(tid)["ownerId"] == "iam:" + arn
     assert app.state_handler({**read_event(tid), "requestContext": context}, None)["statusCode"] == 200
     assert app.state_handler(as_user(read_event(tid), arn), None)["statusCode"] == 403
+
+
+@pytest.mark.parametrize("source", ["claims", "jwt"])
+def test_strict_authorizer_ignores_client_identity(resources, monkeypatch, source, caplog):
+    monkeypatch.setenv("REQUIRE_UNIQUE_IDENTITY", "true")
+
+    def gateway(request, subject):
+        claims = {"iss": "fixture-issuer", "sub": subject}
+        auth = {"claims": claims} if source == "claims" else {"jwt": {"claims": claims}}
+        return {**request, "requestContext": {"authorizer": {**auth, "principalId": "shared"},
+                "identity": {"user": "shared"}}, "headers": {"Authorization": "Basic private-fixture",
+                "X-Fog-Subject": "forged", "X-Forwarded-User": "forged", "X-Owner-Id": "forged"},
+                "multiValueHeaders": {"x-fog-subject": ["forged"]}}
+
+    payload = {**valid_request(), "ownerId": "forged", "requestContext": {"authorizer": {"principalId": "forged"}}}
+    result = app.create_handler(gateway(event(payload), "first"), None)
+    assert result["statusCode"] == 200
+    tid = json.loads(result["body"])["tripId"]
+    assert app.trip_by_id(tid)["ownerId"] == 'sub:["fixture-issuer", "first"]'
+    assert app.state_handler(gateway(read_event(tid), "first"), None)["statusCode"] == 200
+    for handler, request in protected_requests(tid):
+        assert handler(gateway(request, "forged"), None)["statusCode"] == 403
+    assert "private-fixture" not in caplog.text
+
+
+@pytest.mark.parametrize("context", [
+    {"authorizer": {"principalId": "gateway"}},
+    {"identity": {"user": "gateway"}},
+    {"identity": {"userArn": "arn:aws:sts::123456789012:assumed-role/test/session"}},
+    {"authorizer": {"claims": {"sub": "unscoped"}}},
+    {"authorizer": {"claims": {"iss": "fixture", "sub": "shared"}}},
+])
+def test_strict_mode_rejects_demo_identities_before_storage(resources, monkeypatch, context):
+    request = {**event(valid_request()), "requestContext": context}
+    assert app.create_handler(request, None)["statusCode"] == 200
+    monkeypatch.setenv("REQUIRE_UNIQUE_IDENTITY", "true")
+    storage = Mock(side_effect=AssertionError("reached storage"))
+    monkeypatch.setattr(app, "load", storage)
+    for handler, req in [(app.create_handler, request), (app.planner_handler, request), *protected_requests("t")]:
+        assert handler({**req, "requestContext": context}, None)["statusCode"] == 403
+    storage.assert_not_called()
+
+
+@pytest.mark.parametrize("auth", [
+    {"claims": {"sub": ""}}, {"claims": {"sub": "a\nb"}}, {"claims": {"sub": 7}},
+    {"claims": {"iss": [], "sub": "a"}}, {"jwt": {"claims": {"iss": "issuer"}}},
+    {"jwt": None}, {"principalId": "Basic private-fixture"},
+])
+def test_bad_claims_never_downgrade_to_shared_identity(resources, auth):
+    request = read_event("mock")
+    request["requestContext"] = {"authorizer": {"principalId": "fallback", **auth}, "identity": {"user": "fallback"}}
+    assert app.state_handler(request, None)["statusCode"] == 401
+
+
+def test_contradictory_claims_are_forbidden(resources):
+    claims = {"iss": "fixture", "sub": "first"}
+    auth = {"claims": claims, "jwt": {"claims": {**claims, "sub": "second"}}}
+    request = {**read_event("mock"), "requestContext": {"authorizer": auth}}
+    assert app.state_handler(request, None)["statusCode"] == 403
+
+
+def test_basic_and_forged_headers_never_establish_identity(resources, monkeypatch, caplog):
+    monkeypatch.setenv("REQUIRE_UNIQUE_IDENTITY", "true")
+    request = {"headers": {"authorization": "Basic private-fixture", "X-Fog-Subject": "f" * 32},
+               "body": json.dumps({**valid_request(), "ownerId": "f" * 32})}
+    assert app.create_handler(request, None)["statusCode"] == 401
+    assert "private-fixture" not in caplog.text
 
 
 def test_expired_trip_cannot_be_read_or_reset_before_ttl_cleanup(resources, clock):
@@ -655,10 +743,11 @@ def test_clear_recovery_retries_same_event_and_supersedes_deferred_warning(publi
     clock[0] += 300
     publish.side_effect = ClientError({"Error": {"Code": "InternalError"}}, "Publish")
     result = app.simulator_handler(event({"tripId": tid, "addMinutes": 0}, "delay"), None)
-    assert result["statusCode"] == 503
+    assert result["statusCode"] == 200  # Simulator change and alert are committed.
     failed = app.trip_by_id(tid)
-    assert failed["lastAlertState"] == "RED" and failed["pendingAlert"] == pending
+    assert failed["lastAlertState"] == "RED" and failed["pendingAlert"] == {**pending, "queued": True}
     publish.side_effect = None
+    clock[0] += 60
     app.poller({}, None)
     app.evaluate(tid)
     messages = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]

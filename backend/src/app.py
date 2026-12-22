@@ -17,8 +17,10 @@ from botocore.exceptions import BotoCoreError, ClientError
 from risk import assess, transition, walking_p80, PROFILES, ORDER
 from seed_data import INBOUND_STOPS_KM, STATIONS, SERVICES
 from railradar import FeedUnavailable, IST
+import alert_outbox
 import live_trips
 from simulated_feed import SimulatedFeed
+from trip_identity import MissingIdentity, request_owner
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(logging.INFO)
@@ -132,56 +134,11 @@ def label(value, field, limit):
     return value.strip()
 
 
-class MissingIdentity(Exception):
-    pass
-
-
-def context_fields(parent, key):
-    value = parent.get(key)
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise MissingIdentity()
-    return value
-
-
-def request_owner(event):
-    """Use gateway identity, never a subject supplied in the trip payload."""
-    context = context_fields(event, "requestContext")
-    identity = context_fields(context, "identity")
-    caller = identity.get("userArn")
-    role = os.getenv("TRUSTED_PROXY_ROLE_ARN")
-    if not role:
-        authorizer = context_fields(context, "authorizer")
-        claims = context_fields(authorizer, "claims") or context_fields(context_fields(authorizer, "jwt"), "claims")
-        # Subject identifiers are unique within their issuing authority.
-        subject = claims.get("sub")
-        if isinstance(subject, str) and subject.strip():
-            return "sub:" + encode([claims.get("iss"), subject])
-        # Separate principal types from each other and from existing proxy subjects.
-        for source, value in (("principal", authorizer.get("principalId")),
-                              ("iam", caller),
-                              ("user", identity.get("user"))):
-            if isinstance(value, str) and value.strip():
-                return f"{source}:{value}"
-        raise MissingIdentity()
-
-    # The configured signer must authenticate the subject. Never use the
-    # proxy's IAM session itself as a fallback for a missing end user.
-    if not caller:
-        raise MissingIdentity()
-    if not isinstance(caller, str) or not re.fullmatch(re.escape(role) + r"/[\w+=,.@-]+", caller):
-        raise PermissionError()
-    headers = event.get("multiValueHeaders") or event.get("headers") or {}
-    values = [value for key, value in headers.items() if key.lower() == "x-fog-subject"]
-    if len(values) == 1 and isinstance(values[0], list):
-        values = values[0]
-    if not values or (len(values) == 1 and isinstance(values[0], str) and not values[0].strip()):
-        raise MissingIdentity()
-    if (len(values) != 1 or not isinstance(values[0], str)
-            or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", values[0])):
-        raise PermissionError()
-    return values[0]
+def conditional_conflict(exc):
+    code = exc.response["Error"]["Code"]
+    return code == "ConditionalCheckFailedException" or (
+        code == "TransactionCanceledException" and any(
+            reason.get("Code") == "ConditionalCheckFailed" for reason in exc.response.get("CancellationReasons", [])))
 
 
 def route_api(fn):
@@ -199,7 +156,7 @@ def route_api(fn):
         except MissingRecord:
             return response(404, {"error": "Trip or station not found"})
         except ClientError as exc:
-            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            if conditional_conflict(exc):
                 return response(409, {"error": "Concurrent update; retry"})
             LOG.error("AWS operation failed: %s", exc.response["Error"]["Code"])
             return response(503, {"error": "Backend temporarily unavailable"})
@@ -272,7 +229,7 @@ def cache_for(trip):
     return load("FEED_TABLE", {"trainKey": trip["tripId"]}) or {}
 
 
-def replace_trip(trip):
+def replace_trip(trip, alert=None, t=None):
     """Optimistic concurrency for poller and simulator writes."""
     if trip["completed"]:
         trip.pop("nextPollEpoch", None)  # Remove from the sparse due-time index.
@@ -280,9 +237,13 @@ def replace_trip(trip):
         trip["mode"] = poll_key(trip["tripId"])
     previous = int(trip.get("version", 0))
     trip["version"] = previous + 1
-    table("TRIPS_TABLE").put_item(Item=to_db(trip), ConditionExpression="#v = :v",
-                                  ExpressionAttributeNames={"#v": "version"},
-                                  ExpressionAttributeValues={":v": previous})
+    trips = table("TRIPS_TABLE")
+    put = {"Item": to_db(trip), "ConditionExpression": "#v = :v",
+           "ExpressionAttributeNames": {"#v": "version"}, "ExpressionAttributeValues": {":v": previous}}
+    if alert is None:
+        trips.put_item(**put)
+    else:
+        alert_outbox.enqueue(trips, put, alert, t)
 
 
 def email_digest(endpoint):
@@ -517,23 +478,31 @@ def alternatives(trip, arrival, station):
             if int(s["offsetMin"]) > 0 and planned_departure + int(s["offsetMin"]) * 60 >= cutoff][:2]
 
 
-def release_alert(trip, alert, last_epoch, last_state, t):
-    """Requeue a failed send without undoing a newer reservation or a reset."""
-    for attempt in range(3):
-        if trip.get("lastAlertId") != alert["eventId"]:
-            return
-        trip.update(lastAlertEpoch=last_epoch, lastAlertState=last_state)
-        trip.pop("lastAlertId")
-        if trip["state"] == alert["state"]:
-            trip.setdefault("pendingAlert", alert)
-            trip.update(completed=False, nextPollEpoch=t)
-        try:
-            replace_trip(trip)
-            return
-        except ClientError as exc:
-            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException" or attempt == 2:
-                raise
-            trip = trip_by_id(trip["tripId"])
+def alert_message(result, alert, last_state):
+    state = alert["state"]
+    recovery = ORDER[state] < ORDER[last_state]
+    if recovery:
+        text = (f"Connection risk recovered from {last_state} to CLEAR. " if state == "CLEAR"
+                else f"Connection risk decreased from {last_state} to AMBER. Remain prepared. ")
+    else:
+        text = "Connection risk changed. "
+    if result["leg2"].get("departureAssumed"):
+        text += "The onward train is assumed on schedule. Its departure time is unconfirmed. "
+    if result["mode"] == "live" and result["nextServices"]:
+        text += "Scheduled alternatives (IST): " + ", ".join(
+            f'{s["train"]} on {datetime.fromtimestamp(int(s["depEpoch"]), IST):%Y-%m-%d %H:%M} '
+            f'(platform {s["platform"]})' for s in result["nextServices"]) + ". "
+    if result["dataStale"]:
+        text += "The last report is stale. The estimate is uncertain. "
+    if result["mode"] == "simulated":
+        text = "Simulation only. Train positions, services and risk are illustrative. " + text
+    public = {key: value for key, value in result.items() if key != "riderProfile"}
+    message = {"eventId": alert["eventId"], "previousState": last_state, **public,
+               "message": text + "Confirm departures with station announcements. Do not run."}
+    subject = (f"Fog Mode demo: risk eased from {last_state} to {state}" if recovery
+               else f"Fog Mode demo: {state} connection risk")
+    return {"eventId": alert["eventId"], "tripId": result["tripId"], "state": state,
+            "subject": subject, "message": encode(message)}
 
 
 def evaluate(trip_id, t=None):
@@ -591,8 +560,8 @@ def evaluate(trip_id, t=None):
     if alert and (not enabled or alert["state"] != state):
         trip.pop("pendingAlert")
         alert = None
-    # Retry the same event after a failed publish. A warning that never went
-    # out cannot produce a recovery, and an explicit reset clears the history.
+    # Only confirmed warnings can produce recoveries. A queued event keeps
+    # its ID until acknowledged, superseded or explicitly reset.
     if enabled and (state_change or changed_services) and not alert:
         alert = {"state": state, "eventId": uuid.uuid4().hex}
         trip["pendingAlert"] = alert
@@ -600,46 +569,18 @@ def evaluate(trip_id, t=None):
     # Only a higher severity than the last published alert bypasses cooldown.
     # A queued recovery stays pending until eligible, and is dropped if obsolete.
     escalation = ORDER[state] > ORDER[last_state]
-    publish = bool(alert and (escalation or t - last_epoch >= cooldown))
-    if publish:
-        trip.update(lastAlertEpoch=t, lastAlertState=state, lastAlertId=alert["eventId"])
-        trip.pop("pendingAlert", None)
+    enqueue = alert and not alert.get("queued") and (escalation or t - last_epoch >= cooldown)
     trip.update(state=state, pMiss=p, pendingState=pending, streak=streak, nextServices=services)
     actual_arrival = int(trip["leg1"]["scheduledArrivalEpoch"]) + int(trip["simDelayMin"]) * 60
     # Provider ETA is not proof of arrival. Let real trips expire rather than declaring completion from a prediction.
     trip["completed"] = not real and t >= actual_arrival and not trip["frozen"]
+    if enqueue:
+        result = view(trip, t)
+        alert["queued"] = True
+        replace_trip(trip, alert_message(result, alert, last_state), t)
+        alert_outbox.try_delivery(table("ALERT_OUTBOX_TABLE"), alert["eventId"], t)
+        return result
     replace_trip(trip)
-    if publish:
-        try:
-            result = view(trip, t)
-            recovery = ORDER[state] < ORDER[last_state]
-            if recovery:
-                text = (f"Connection risk recovered from {last_state} to CLEAR. " if state == "CLEAR"
-                        else f"Connection risk decreased from {last_state} to AMBER. Remain prepared. ")
-            else:
-                text = "Connection risk changed. "
-            if result["leg2"].get("departureAssumed"):
-                text += "The onward train is assumed on schedule. Its departure time is unconfirmed. "
-            if result["mode"] == "live" and result["nextServices"]:
-                text += "Scheduled alternatives (IST): " + ", ".join(
-                    f'{s["train"]} on {datetime.fromtimestamp(int(s["depEpoch"]), IST):%Y-%m-%d %H:%M} '
-                    f'(platform {s["platform"]})' for s in result["nextServices"]) + ". "
-            if result["dataStale"]:
-                text += "The last report is stale. The estimate is uncertain. "
-            if result["mode"] == "simulated":
-                text = "Simulation only. Train positions, services and risk are illustrative. " + text
-            public = {key: value for key, value in result.items() if key != "riderProfile"}
-            message = {"eventId": alert["eventId"], "previousState": last_state, **public,
-                       "message": text + "Confirm departures with station announcements. Do not run."}
-            boto3.client("sns").publish(
-                TopicArn=os.environ["ALERT_TOPIC_ARN"],
-                Subject=(f"Fog Mode demo: risk eased from {last_state} to {state}" if recovery
-                         else f"Fog Mode demo: {state} connection risk"), Message=encode(message),
-                MessageAttributes={"tripId": {"DataType": "String", "StringValue": trip_id}})
-            return result
-        except Exception:
-            release_alert(trip, alert, last_epoch, last_state, t)
-            raise
     return view(trip, t)
 
 
@@ -726,6 +667,8 @@ def poller(event, context):
             return {"processed": 0}
         raise
     try:
+        if alerts_enabled():
+            alert_outbox.drain(table("ALERT_OUTBOX_TABLE"), t)
         return poll_due_trips(t)
     finally:
         cache.delete_item(Key=key, ConditionExpression="leaseId = :owner",
@@ -767,7 +710,7 @@ def poll_partition(trips, partition, t):
                 refresh_feed(trip, t)
                 evaluate(trip["tripId"], t)
             except ClientError as exc:
-                if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                if conditional_conflict(exc):
                     continue
                 raise
             processed += 1

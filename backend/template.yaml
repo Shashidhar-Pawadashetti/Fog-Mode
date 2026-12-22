@@ -6,7 +6,12 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '^$|^[A-Za-z0-9_+=,.@-]{1,64}$'
-    Description: Same-account signing role for per-user mode. Empty keeps shared demo access.
+    Description: Dedicated same-account signer with per-user STS session names. Empty uses gateway identity.
+  RequireUniqueIdentity:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Reject shared or ambiguous gateway identities. Enable only after verifying per-user identity.
   EnableEmailAlerts:
     Type: String
     Default: 'false'
@@ -82,6 +87,7 @@ Globals:
     MemorySize: 256
     Environment:
       Variables:
+        REQUIRE_UNIQUE_IDENTITY: !Ref RequireUniqueIdentity
         TRUSTED_PROXY_ROLE_ARN: !If
           - UserMode
           - !Sub 'arn:${AWS::Partition}:sts::${AWS::AccountId}:assumed-role/${TrustedProxyRoleName}'
@@ -163,6 +169,32 @@ Resources:
             - AttributeName: mode
               KeyType: HASH
             - AttributeName: nextPollEpoch
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+  AlertOutbox:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: eventId
+          AttributeType: S
+        - AttributeName: queue
+          AttributeType: S
+        - AttributeName: dueAt
+          AttributeType: N
+      KeySchema:
+        - AttributeName: eventId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: DueAlerts
+          KeySchema:
+            - AttributeName: queue
+              KeyType: HASH
+            - AttributeName: dueAt
               KeyType: RANGE
           Projection:
             ProjectionType: KEYS_ONLY
@@ -376,11 +408,30 @@ Resources:
             - !If
               - EmailEnabled
               - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub '${AlertOutbox.Arn}/index/DueAlerts'
+              - !Ref 'AWS::NoValue'
+            - !If
+              - EmailEnabled
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem]
+                Resource: !GetAtt AlertOutbox.Arn
+              - !Ref 'AWS::NoValue'
+            - !If
+              - EmailEnabled
+              - Effect: Allow
+                Action: [dynamodb:ConditionCheckItem, dynamodb:UpdateItem]
+                Resource: !GetAtt Trips.Arn
+              - !Ref 'AWS::NoValue'
+            - !If
+              - EmailEnabled
+              - Effect: Allow
                 Action: sns:Publish
                 Resource: !Ref Alerts
               - !Ref 'AWS::NoValue'
       Environment:
         Variables:
+          ALERT_OUTBOX_TABLE: !If [EmailEnabled, !Ref AlertOutbox, !Ref 'AWS::NoValue']
           ALERT_TOPIC_ARN: !If [EmailEnabled, !Ref Alerts, !Ref 'AWS::NoValue']
       ReservedConcurrentExecutions: !If [ReservePollerSlot, 1, !Ref 'AWS::NoValue']
       Events:
@@ -414,11 +465,24 @@ Resources:
             - !If
               - EmailEnabled
               - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem]
+                Resource: !GetAtt AlertOutbox.Arn
+              - !Ref 'AWS::NoValue'
+            - !If
+              - EmailEnabled
+              - Effect: Allow
+                Action: [dynamodb:ConditionCheckItem, dynamodb:UpdateItem]
+                Resource: !GetAtt Trips.Arn
+              - !Ref 'AWS::NoValue'
+            - !If
+              - EmailEnabled
+              - Effect: Allow
                 Action: sns:Publish
                 Resource: !Ref Alerts
               - !Ref 'AWS::NoValue'
       Environment:
         Variables:
+          ALERT_OUTBOX_TABLE: !If [EmailEnabled, !Ref AlertOutbox, !Ref 'AWS::NoValue']
           ALERT_TOPIC_ARN: !If [EmailEnabled, !Ref Alerts, !Ref 'AWS::NoValue']
   EvaluateLogs:
     Type: AWS::Logs::LogGroup
