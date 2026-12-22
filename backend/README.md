@@ -105,7 +105,7 @@ cat .aws-sam/seed-result.json
 export API_URL="$(stack_output ApiUrl)"
 ```
 
-Check that seeding returned three stations and four services. The schedule defaults to enabled and ticks every minute. The poller queries eight `simulated#0`–`simulated#7` logical partitions of the `DueTrips` index (plus the legacy `simulated` key, whose active trips migrate as they are updated). It rotates the first shard each minute, paginates due items, checks their latest versions and evaluates them in-process. A trip is due every five minutes when far away and every minute within 25 minutes of arrival. Completed and expired trips leave the index. The poller runs at most once concurrently. Tables use on-demand billing, trip and feed items have TTLs, and Lambda logs have seven-day retention.
+Check that seeding returned three stations and four services. The schedule defaults to enabled and ticks every minute. The poller queries eight `simulated#0`–`simulated#7` logical partitions of the `DueTrips` index (plus the legacy `simulated` key, whose active trips migrate as they are updated). It rotates the first shard each minute, paginates due items, checks their latest versions and evaluates them in-process. A trip is due every five minutes when far away and every minute within 25 minutes of arrival. Completed and expired trips leave the index. The poller runs at most once concurrently. Tables use on-demand billing, trip and feed items have TTLs, and Lambda logs default to seven-day retention.
 
 The poller takes a conditional 45-second lease in FeedCache. A normal exit releases it immediately. It also recovers from a 30-second Lambda timeout before the next tick. The lease works on low-quota accounts. Where [Lambda reservations are available](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html), set `ReservePollerConcurrency=true` to reserve one Lambda slot as well.
 
@@ -153,6 +153,39 @@ The evaluator attempts delivery immediately. After the transaction commits, a de
 The existing standard email topic cannot provide exactly-once delivery. [SNS publish deduplication](https://docs.aws.amazon.com/sns/latest/api/API_Publish.html) is available only on FIFO topics. A crash between claiming the event and durably recording SNS acceptance can therefore leave an alert unsent or already sent. A later poll marks that claim `UNKNOWN`. Terminal failures do not advance cooldown history. Reevaluating unchanged risk does not create a fresh ID to bypass a stopped retry.
 
 Check the evaluator and poller CloudWatch logs for `Alert delivery status=` and the attempt count, or for storage/client failures. These application logs omit the message body and recipient. Investigate `FAILED` and `UNKNOWN` rows before TTL cleanup. The poller alone can query the due index. Both publishing functions can read and conditionally write outbox events and check and update the corresponding trip when email is enabled.
+
+## Alert monitoring and operator response
+
+The evaluator and poller emit [CloudWatch embedded metrics](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format.html) through their Lambda logs. Select namespace `FogMode/Alerts` and dimension `OutboxTable` for this stack's physical outbox table. No separate CloudWatch write permission is needed. Metrics are operational signals. Use DynamoDB for the durable event record if a worker crashes or log delivery fails.
+
+Use **Sum** for the five counters. `AlertsEnqueued` counts committed outbox inserts. `AlertsRetried` counts additional publish attempts after a successful retry claim, excluding time spent waiting for backoff. `AlertsDelivered` counts completed delivery bookkeeping after SNS acceptance. `AlertsFailed` and `AlertsUnknown` count newly recorded terminal failures and uncertain outcomes respectively. A lost conditional write adds no count. Metric dimensions exclude event IDs, trip IDs and recipients.
+
+### Alarms
+
+All thresholds are SAM parameters. Alarms evaluate one five-minute period and trigger at or above the configured value. Count thresholds default to 1. `LogRetentionDays` defaults to 7 for all seven Lambda log groups and is independent of DynamoDB TTL. The template attaches no alarm actions. Monitor alarm state in CloudWatch and keep operational notifications separate from rider email.
+
+| Alarm | Parameter and meaning | Operator action |
+| --- | --- | --- |
+| `AlertOutboxPending` | `PendingOverdueSecondsThreshold` defaults to 300. Maximum seconds beyond a PENDING item's scheduled attempt, measured before retry. | Check scheduler state, poller errors and throttles, the `DueAlerts` index and storage errors. A late item may already have recovered. Check current status before intervening. |
+| `AlertsUnknown` | `AlertsUnknownThreshold` counts sends with uncertain acceptance. | Follow the investigation steps below. Avoid an automatic resend. |
+| `AlertsFailed` | `AlertsFailedThreshold` counts permanent rejections or exhausted retry budgets. | Use the event ID to check status and attempts. Review the topic, publish permission, service errors and throttling. Correct the cause before considering a new notification. |
+| `PollerErrors`, `EvaluateErrors`, `CreateTripErrors` | `LambdaErrorsThreshold` counts Lambda errors separately for polling, evaluation and trip creation including subscription setup. | Inspect the affected function's logs for exceptions, dependency failures and timeouts. Check outbox state before repeating work. |
+| Each function's `Throttles` alarm | `LambdaThrottlesThreshold` counts throttled invocations per function. | Check regional concurrency, reserved concurrency and overlapping executions. Verify the next scheduled poll completes. |
+| `ApiServerErrors` | `Api5xxThreshold` counts REST API `5XXError` responses on this stack's `dev` stage. | Correlate API failures with Lambda errors and throttles. Check integration permissions and timeouts before retrying writes. |
+
+A complete poll emits a zero for `PendingOverdueSeconds` even on an empty queue. Maximum preserves any late samples from the same period. Normal retry backoff is excluded. When both email and scheduled polling are configured on, missing data for this alarm is treated as breaching so a silent poller also draws attention. A missing sample alone cannot prove that an alert is stuck. When either is disabled, missing data is ignored as a failure signal. Count alarms treat missing data as non-breaching.
+
+### Investigate an UNKNOWN alert
+
+1. Check the alarm window in the evaluator and poller logs. Find `Alert delivery status=UNKNOWN` and record the opaque `eventId`, attempt count and time in the restricted incident record. Keep message bodies and recipient information private.
+2. Look up the outbox row by `eventId` before TTL cleanup. Check status, attempts and any recorded acceptance time. Review earlier worker timeouts, lost responses and DynamoDB write failures. An abandoned claim may be detected on a later tick.
+3. Compare the time window with available SNS publish records. Aggregate topic counts alone cannot confirm a specific event. If acceptance is uncertain, leave the row untouched and investigate with the operator. Never reset it to PENDING or repeat a simulator command to force a resend. A duplicate can reach the rider.
+
+### Disable email safely
+
+For an authorized stack update, set `EnableEmailAlerts=false` and keep the existing hosting, identity and scheduler settings. Review the change set and verify the affected functions have `ENABLE_EMAIL_ALERTS=false` and no alert publishing or subscription permissions after the update. Leave the frontend email option off. No manual table, topic or subscription deletion is needed. Existing SNS sends already in progress can still arrive.
+
+The switch stops new alert creation, publishing, subscription handling and outbox processing. It preserves existing rows until TTL cleanup. Review outstanding rows, uncertain sends and existing subscription filters before any future reactivation. Still-current queued events can resume when delivery is enabled again.
 
 ## Limits and cleanup
 

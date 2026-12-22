@@ -179,3 +179,68 @@ def test_due_index_failure_retries_next_tick_without_blocking_trips(publish, clo
     app.poller({}, None)
     assert get(key)["status"] == "DELIVERED"
     assert publish.call_count == 2
+
+
+def emitted_metrics(capsys):
+    values = {}
+    for line in capsys.readouterr().out.splitlines():
+        record = json.loads(line)
+        definition, = record["_aws"]["CloudWatchMetrics"]
+        metric, = definition["Metrics"]
+        name = metric["Name"]
+        assert metric["Unit"] == ("Seconds" if name == "PendingOverdueSeconds" else "Count")
+        assert definition["Namespace"] == "FogMode/Alerts"
+        assert definition["Dimensions"] == [["OutboxTable"]]
+        assert set(record) == {"_aws", "OutboxTable", name}
+        values.setdefault(name, []).append(record[name])
+    return values
+
+
+def test_count_committed_enqueues_retries_and_delivery_once(publish, clock, monkeypatch, capsys):
+    tid, key = queue_only(monkeypatch)
+    assert emitted_metrics(capsys) == {"AlertsEnqueued": [1]}
+    publish.side_effect = [ClientError({"Error": {"Code": "Throttling"}}, "Publish"),
+                           {"MessageId": "accepted"}]
+    alert_outbox.drain(outbox(), clock[0])
+    # A scheduled retry is not an attempt until a worker claims it.
+    alert_outbox.drain(outbox(), clock[0] + 59)
+    assert emitted_metrics(capsys) == {"PendingOverdueSeconds": [0, 0]}
+    alert_outbox.drain(outbox(), clock[0] + 360)
+    alert_outbox.deliver(outbox(), key, clock[0] + 361)
+    assert emitted_metrics(capsys) == {"AlertsRetried": [1], "AlertsDelivered": [1],
+                                       "PendingOverdueSeconds": [300, 0]}
+    assert app.trip_by_id(tid)["lastAlertId"] == key
+
+
+@pytest.mark.parametrize("error,metric", [
+    (ReadTimeoutError(endpoint_url="https://example.invalid"), "AlertsUnknown"),
+    (ClientError({"Error": {"Code": "AuthorizationError"}}, "Publish"), "AlertsFailed"),
+])
+def test_terminal_metric_only_after_successful_transition(publish, clock, monkeypatch, capsys, caplog, error, metric):
+    _, key = queue_only(monkeypatch)
+    stale = get(key)
+    publish.side_effect = error
+    alert_outbox.deliver(outbox(), key, clock[0])
+    # An old copy cannot publish another metric for a lost conditional write.
+    assert alert_outbox.transition(outbox(), stale, "FAILED") is None
+    assert emitted_metrics(capsys) == {"AlertsEnqueued": [1], metric: [1]}
+    assert f"eventId={key}" in caplog.text
+
+
+def test_incomplete_outbox_check_does_not_emit_a_healthy_zero(monkeypatch, capsys):
+    table = Mock()
+    monkeypatch.setenv("ALERT_OUTBOX_TABLE", "test-table")
+    failure = ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "Query")
+    table.query.side_effect = [failure, {"Items": [{"eventId": "test"}]}]
+    table.get_item.side_effect = failure
+    alert_outbox.drain(table, 100)
+    alert_outbox.drain(table, 160)
+    assert emitted_metrics(capsys) == {}
+
+
+def test_stdout_failure_does_not_interrupt_delivery(publish, clock, monkeypatch):
+    tid = new_trip()["tripId"]
+    monkeypatch.setattr("builtins.print", Mock(side_effect=OSError()))
+    sim(tid, "delay", addMinutes=27)
+    publish.assert_called_once()
+    assert get(app.trip_by_id(tid)["lastAlertId"])["status"] == "DELIVERED"
