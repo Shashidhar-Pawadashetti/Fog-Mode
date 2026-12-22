@@ -21,21 +21,20 @@ const mins = (value: number) => Math.round(value) + ' min'
 const difference = (seconds: number) => seconds >= 30 ? '+' + mins(seconds/60) : 'On time'
 
 const headlines = {
-  CLEAR: 'Connection looks safe', AMBER: 'Connection at risk', RED: 'High chance of missing connection',
+  CLEAR: 'Low simulated risk', AMBER: 'Elevated simulated risk', RED: 'High simulated risk',
 }
 export function Risk({ trip, compact=false }: { trip: TripState; compact?: boolean }) {
   const [status, advice] = guidance[trip.state]
-  const simulated = isMock || trip.mode === 'simulated'
   const stale = trip.dataStale ?? trip.dataAgeMin >= staleMinutes
   return <div className="risk" role="status" aria-atomic="true" data-state={trip.state}>
     <div className="risk-title">
       <strong>{Math.round(trip.pMiss*100)}%</strong>
-      <span>Miss probability<small>{simulated ? 'Simulated snapshot' : 'Reported risk'}</small></span>
+      <span>Miss probability<small>Simulated snapshot</small></span>
       <b>{status}</b>
     </div>
     <p><strong>{stale && trip.state === 'CLEAR' ? 'No risk alert' : headlines[trip.state]}.</strong> {advice}</p>
-    {!compact && stale && <p className="risk-stale">Stale telemetry. Check station updates before relying on this estimate.</p>}
-    {!compact && <p className="risk-age">Snapshot age {trip.dataAgeMin} min · {trip.leg1.positionIsLive ? 'Reported fix' : 'Estimated position, greater uncertainty'}</p>}
+    {!compact && stale && <p className="risk-stale">Stale simulation. Check official railway updates for travel decisions.</p>}
+    {!compact && <p className="risk-age">Snapshot age {trip.dataAgeMin} min · Simulated position</p>}
   </div>
 }
 
@@ -45,7 +44,7 @@ function Alternatives({ trip, timing, duration, destination, required }: {
   const [open,setOpen] = useState('')
   const list = alternatives(trip,timing,duration)
   return <section className="alternatives">
-    <h4>Later trains to {destination}</h4>
+    <h4>Simulated later trains to {destination}</h4>
     {!list.length && <p className="hint">No later services in this update.</p>}
     {list.map(s => {
       const key = s.train + s.depEpoch
@@ -113,7 +112,7 @@ function Monitor({ trip, plan, network }: { trip: TripState; plan: Plan; network
       <span>Required<b>{mins(required)}</b></span>
       <span>Margin<b>{t.departed ? 'Closed' : (Math.round(margin)>0 ? '+' : '')+mins(margin)}</b></span>
     </div>
-    <p className="hint">Static baseline · The margin uses fixed walking and buffer times. The backend estimates risk separately.</p>
+    <p className="hint">The margin uses illustrative walking and buffer times. The backend estimates risk separately.</p>
     <p className="hint">{t.departed ? 'The onward train has departed.' : margin < 0 ? 'The current window is shorter than your transfer allowance.' : 'Your transfer allowance fits the current window.'}</p>
     <div className="last-report"><Radio size={14}/> L1 report {time(t.reported,true)} · {t.frozen ? 'Frozen · ' : ''}{Math.max(0,Math.floor(t.now-t.reported))}s ago</div>
     <div className="last-report"><Radio size={14}/> L2 report {time(t.secondReported,true)} · {t.secondFrozen ? 'Frozen · ' : ''}{Math.max(0,Math.floor(t.now-t.secondReported))}s ago</div>
@@ -151,10 +150,10 @@ function ApiJourney({ trip, network }: { trip?: TripState; network: Network }) {
       <h4>{trip.interchange.station} · IST</h4>
       <p>{trip.leg1.train} arrives {time(trip.leg1.etaEpoch)} · {difference(trip.leg1.delayMin*60)}</p>
       <p>{trip.leg2.train} departs {time(trip.leg2.depEpoch)} · PL {trip.leg2.platform}</p>
-      <p className="hint">Last report {time(trip.leg1.lastReportEpoch,true)}. {integration ? 'Local simulator.' : 'API trip.'}</p>
+      <p className="hint">Last report {time(trip.leg1.lastReportEpoch,true)}. {integration ? 'Local simulator.' : 'Simulated feed.'}</p>
       <h4>Next services · Simulated</h4>
       {trip.nextServices.map(s => <p key={s.train+s.depEpoch}>{s.train} · {time(s.depEpoch)} · PL {s.platform}</p>)}
-      {!trip.nextServices.length && <p>No alternatives reported.</p>}
+      {!trip.nextServices.length && <p>No simulated alternatives available.</p>}
       {refreshError && <p role="alert">{refreshError}</p>}
       <button className="quiet" onClick={() => {
         stop()

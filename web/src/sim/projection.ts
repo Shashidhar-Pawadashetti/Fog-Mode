@@ -15,7 +15,7 @@ export function spread(t:TripState,hub:number,track:Track):FeatureCollection<Lin
   const [from]=positions(t,hub,track.length)
   // Illustrative upper travel extent at 105 km/h, capped at the interchange.
   const span=Math.min(hub-from,t.dataAgeMin*105/60)
-  if (span>0 && (!t.leg1.positionIsLive || t.dataAgeMin>=1)){
+  if (span>0){
     for(let i=0;i<12;i++){
       features.push({type:'Feature',properties:{width:5+2*i},
         geometry:{type:'LineString',coordinates:track.section(from+span*i/12,from+span*(i+1)/12)}})

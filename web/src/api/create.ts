@@ -1,18 +1,20 @@
 import { z } from 'zod'
 import type { RiderProfile, TripRoute } from './contract'
-import { apiBase, checkedFetch } from './service'
+import { apiBase, checkedFetch, emailAlerts } from './service'
 import { tripSchema } from './contract'
+
+export class InvalidTrip extends Error {}
 
 export function requestFor(profile: RiderProfile, now: number, arrivalMin = 10, gapMin = 20, email = '', route?: TripRoute) {
   if (![now, arrivalMin, gapMin].every(Number.isInteger) ||
       arrivalMin < 1 || arrivalMin > 1440 || gapMin < 1 || gapMin > 360)
-    throw new Error('Check arrival and transfer minutes.')
+    throw new InvalidTrip('Check arrival and transfer minutes.')
   if (route && new Set([route.originId, route.interchangeId, route.destinationId]).size !== 3)
-    throw new Error('Choose three different stations.')
+    throw new InvalidTrip('Choose three different stations.')
   const arrival = now + arrivalMin * 60
   const recipient = email.trim()
   if (recipient && !z.email().max(254).safeParse(recipient).success)
-    throw new Error('Enter a valid email address or leave it blank.')
+    throw new InvalidTrip('Enter a valid email address or leave it blank.')
   return {
     ...(recipient && { email: recipient }),
     leg1: { train: 'L1', scheduledArrivalEpoch: arrival },
@@ -28,6 +30,7 @@ export async function createTrip(profile: RiderProfile, arrival: number, gap: nu
 
 export async function submit(payload: ReturnType<typeof requestFor>) {
   if (!apiBase) throw Error('Configure VITE_API_BASE_URL')
+  if (payload.email && !emailAlerts) throw Error('Email alerts are disabled')
   const response = await checkedFetch(apiBase.replace(/\/$/, '') + '/create-trip', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

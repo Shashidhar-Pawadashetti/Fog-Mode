@@ -37,3 +37,10 @@ it('sends all three selected station codes and rejects duplicate stops', () => {
   expect(requestFor('normal',100,10,20,'',route)).toMatchObject(route)
   expect(() => requestFor('normal',100,10,20,'',{ ...route, originId: 'HWH' })).toThrow('different')
 })
+
+it('blocks email submission by default before making an API request', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  await expect(createTrip('normal', 10, 20, 'rider@example.org')).rejects.toThrow('disabled')
+  expect(fetcher).not.toHaveBeenCalled()
+})

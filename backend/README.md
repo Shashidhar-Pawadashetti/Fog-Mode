@@ -2,7 +2,7 @@
 
 Fog Mode estimates connection risk at a selected Indian railway interchange with **simulated reports**. The AWS demo uses EventBridge Scheduler, Lambda, DynamoDB and SNS. L3, L4 and L5 are synthetic services at +35, +70 and +120 minutes from the rider's planned L2 departure. The probabilities, walking times and intermediate stop distances are illustrative. Confirm actual travel options with station staff or official announcements.
 
-No RailRadar key is needed. The root `FEED_MODE` example is a placeholder. Changing it has no effect.
+Read the [release checklist](../README.md) before configuring any environment. No RailRadar key is needed. The root `FEED_MODE` example is a placeholder. Changing it has no effect.
 
 ## Local checks
 
@@ -18,20 +18,28 @@ sam validate --lint --region ap-south-1
 sam build
 ```
 
-Moto tests use local AWS substitutes and send no email. For a browser rehearsal, see the [web instructions](../web/README.md). With `sam local start-api --port 3001`, only `GET /trip-state/mock` works without tables. That endpoint serves the [contract example](contract/trip-state.example.json).
+Moto tests use local AWS substitutes and send no email. For a browser rehearsal, see the [web instructions](../web/README.md). The loopback Moto adapter supplies the explicit test principal `local-demo`. The authenticated `GET /trip-state/mock` endpoint serves the [contract example](contract/trip-state.example.json) without accessing tables.
 
 ## Trip contract
 
-`POST /create-trip` accepts both legs in Unix seconds, an optional `email` and the profile `normal`, `luggage` or `step-free`. Choose an arrival in the next 24 hours and a departure within six hours after that. Example request using a clock called `now` in seconds
+`POST /create-trip` accepts both legs in Unix seconds, an optional `email` when explicitly enabled and the profile `normal`, `luggage` or `step-free`. Choose an arrival in the next 24 hours and a departure within six hours after that. Example request using a clock called `now` in seconds
 
 ```js
 {
   leg1: {train: "L1", scheduledArrivalEpoch: now + 600},
   leg2: {train: "L2", scheduledDepartureEpoch: now + 1800, platform: "3"},
   originId: "BGM", interchangeId: "UBL", destinationId: "SBC",
-  riderProfile: "normal", email: "rider@example.org"
+  riderProfile: "normal"
 }
 ```
+
+Send a JSON object of at most 16 KiB. Train and platform labels must be printable, nonblank strings up to 20 and 10 characters respectively. Times and delay changes accept whole numbers or decimal integer strings. The result includes `riderProfile` on newly generated snapshots. Older snapshots and the static mock can omit it.
+
+Trip creation stores a private `ownerId` from the gateway request context. The handler checks the authorizer subject, authorizer principal ID, IAM caller ARN and gateway identity user in that order. The optional trusted proxy configuration still requires the configured signer and its validated subject. Request bodies, Basic Auth credentials and arbitrary client headers cannot set ownership. The external Basic Auth layer is unchanged. A shared gateway principal means shared access. A different IAM session ARN can also change the effective owner. Verify the identity supplied by the live integration before any rollout.
+
+Create, read and simulator requests require identity (401 if missing). Reads and all three simulator actions return 403 for another owner or a legacy trip without an owner. Create a new trip for those legacy records. The application never claims a trip on first access. Missing and expired trips return 404. In local tests use `as_user(request, "test-rider")` to supply a synthetic `requestContext.authorizer.principalId`.
+
+Invalid input returns 400. Concurrent writes can return 409. Dependency failures return 503. Read the latest state before repeating any write, especially an additive delay. Trips expire two hours after scheduled departure. After expiry, readers and simulator commands reject the trip even while [DynamoDB TTL cleanup is pending](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ttl-expired-items.html).
 
 The three station fields default to BGM, UBL and SBC for existing clients. Use three distinct uppercase codes from the [station directory](../web/README.md#india-station-directory). For example, NDLS → HWH → MAS simulates a transfer at Howrah. Unknown or repeated codes return HTTP 400. The response includes all three fields in `route` and retains them on reset.
 
@@ -42,7 +50,7 @@ Lambda loads the compact `src/stations.json` lookup once per execution environme
 | `GET /trip-state/{tripId}` | Returns the snapshot with age and `dataStale`. Reading a snapshot does not advance the simulation. |
 | `POST /sim/delay` | Send `tripId` and `addMinutes` between -120 and 120. Zero requests another evaluation. |
 | `POST /sim/freeze` | Send `tripId` and a boolean `freeze`. The last report ages until resumed. |
-| `POST /sim/reset` | Send `tripId`. Replays the original arrival and departure offsets from now, renews expiration and clears delays, streaks and alert history, even after arrival. |
+| `POST /sim/reset` | Send `tripId`. Replays the original arrival and departure offsets from now, renews expiration and clears delays, streaks and alert history, even after arrival and before expiry. |
 
 Amber requires two qualifying observations at least 60 seconds apart. An increase above the last published severity bypasses the 300-second cooldown. Changes in recommended services at the same severity wait. A report becomes stale at five minutes. The model increases uncertainty as the report ages and counts remaining simulated stops from the last position. Red exit probabilities are 40% for normal, 35% for luggage and 30% for step-free.
 
@@ -93,7 +101,7 @@ python scripts/cloud_proxy.py --api-url "$API_URL"
 
 If port 5174 is in use, pass `--web-port 5175` to the proxy and use `npm run dev -- --mode cloud --port 5175` in `web`. The proxy accepts browser origins only on the selected loopback port.
 
-For email, enter your address in the browser or set `ALERT_EMAIL` for the terminal demo. Confirm the first SNS subscription in your inbox. If you already confirmed that address on this topic, subsequent trips update its filter. Only SNS stores the address. Each message has a `tripId` attribute, and each subscription matches only the associated trip IDs. Expired IDs are pruned when the same email is used again. A pending subscription must be confirmed before a second trip can be added. [AWS documents up to 15 minutes for filter changes](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html). Set up the trip in advance and use Reset for repeat runs. The app publishes alerts immediately on escalation. Email delivery timing depends on SNS.
+Email is **off by default**. Leave `ALERT_EMAIL` unset during development. Both SNS publishing and subscriptions require `EnableEmailAlerts=true` and an empty `TrustedProxyRoleName`. The browser also requires `VITE_ENABLE_EMAIL_ALERTS=true` at build time in cloud mode. Enabling this legacy feature in a trusted shared demo can trigger actual mail. Confirm the first SNS subscription in your inbox. If you already confirmed that address on this topic, subsequent trips update its filter. Only SNS stores the address. Each message has a `tripId` attribute, and each subscription matches only the associated trip IDs. Expired IDs are pruned when the same email is used again. A pending subscription must be confirmed before a second trip can be added. [AWS documents up to 15 minutes for filter changes](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html). Set up the trip in advance and use Reset for repeat runs. The app publishes alerts immediately on escalation. Email delivery timing depends on SNS.
 
 For the default normal trip, add 12 minutes and wait for the scheduled second reading. After Amber, add 15 minutes. Red should appear immediately. To demonstrate silence, reset and freeze the feed. Check the stale warning at five minutes and follow the rising risk.
 
@@ -101,4 +109,4 @@ For the default normal trip, add 12 minutes and wait for the scheduled second re
 
 The signing proxy is for one trusted local operator. Public use needs per-user authorization. The shared topic must have no unfiltered subscribers. SNS may deliver a message more than once. A publish exception restores the reservation for retry using the event ID. An abrupt process exit between the conditional write and publish still needs a durable outbox for guaranteed recovery. Concurrent creations for the same address can race on the SNS filter. The single index partition and serial poller are sized for the demo.
 
-Unsubscribe test addresses and remove the stack after the event when monitoring is no longer needed. Keep local credentials, generated builds and previous archives private. From the repository root, use `python backend/scripts/package_source.py` for a fresh source ZIP after staging any new source files. It includes working copies of tracked files only and excludes environments, caches, builds and local secrets. Never redistribute the original ZIP.
+Review any existing SNS subscriptions separately. Disabling the feature preserves the topic and subscriptions. Keep local credentials, generated builds and previous archives private. From the repository root, use `python backend/scripts/package_source.py` for a fresh source ZIP after staging any new source files. It includes working copies of tracked files only and excludes environments, caches, builds and local secrets. Never redistribute the original ZIP.

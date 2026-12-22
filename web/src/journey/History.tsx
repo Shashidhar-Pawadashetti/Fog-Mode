@@ -9,7 +9,7 @@ export default function History(){
   const [amber,red]=thresholds[rider]
   const rule=profiles[rider]
   return <section className="history">
-    <h4>Miss probability · IST</h4>
+    <h4>Simulated miss probability · IST</h4>
     <p className="hint">{rule.label} · Amber {amber}% / Red {red}% · {samples.length} readings</p>
     <div style={{height:145,minWidth:0}} aria-label="Miss probability history">
       <ResponsiveContainer width="100%" height="100%" minWidth={1}>

@@ -31,7 +31,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Host") != "127.0.0.1:3001":
             return self.send_error(403)
         parts = self.path.strip("/").split("/")
-        event = {"pathParameters": {}}
+        # Only this loopback Moto adapter supplies a synthetic gateway principal.
+        event = {"pathParameters": {}, "requestContext": {"authorizer": {"principalId": "local-demo"}}}
         if method == "GET" and len(parts) == 2 and parts[0] == "trip-state":
             event["pathParameters"]["tripId"] = parts[1]
             fn = app.state_handler
@@ -47,11 +48,15 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self.send_error(404)
         result = fn(event, None)
-        self.send_response(result["statusCode"])
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(result["body"].encode())
+        # A simulator command can cancel an in-flight browser poll.
+        try:
+            self.send_response(result["statusCode"])
+            for name, value in result["headers"].items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(result["body"].encode())
+        except ConnectionError:
+            self.close_connection = True
 
 
 if __name__ == "__main__":

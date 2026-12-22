@@ -31,14 +31,13 @@ export function Reported({map,line,trip,hub}:{map:Map;line:LineString;trip:TripS
     map.on('style.load',apply)
     apply()
     const {leg1:a,leg2:b}=trip
-    const live=a.positionIsLive && trip.dataAgeMin<1
     markers.current.forEach((m,i)=>{
       const el=m.getElement()
       el.dataset.km=end[i].toFixed(3)
-      el.dataset.fix=i?'reported':live?'live':'estimated'
+      el.dataset.fix=i?'onward':'estimated'
       el.dataset.cone=String(i?0:cone.features.length)
       el.firstElementChild!.textContent=i?b.train:a.train+' · '+(a.delayMin>0?'+':'')+a.delayMin+'m'
-      el.title=(i?b.train+' · API position':a.train+' · '+(live?'Live':'Estimated')+' · '+trip.dataAgeMin+' min old')+' · '+end[i].toFixed(2)+' km'
+      el.title=(i?b.train+' · Simulated position':a.train+' · Simulated position · '+trip.dataAgeMin+' min old')+' · '+end[i].toFixed(2)+' km'
       el.setAttribute('aria-label',el.title)
     })
     const start=performance.now()

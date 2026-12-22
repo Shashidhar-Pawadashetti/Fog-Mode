@@ -67,7 +67,7 @@ export function Profiles({ value, change }: { value: RiderProfile; change: (p: R
         </button>
       })}
     </div>
-    <p className="hint"><b>{profile.walk} min walk + {profile.buffer} min buffer</b> · Static baseline only. Backend risk uses a probabilistic model.<br/>{profile.note}</p>
+    <p className="hint"><b>{profile.walk} min walk + {profile.buffer} min buffer</b> · Walking times and risk are illustrative. Check official railway updates.<br/>{profile.note}</p>
   </div>
 }
 
@@ -107,7 +107,7 @@ export function Planner({ network, trip }: { network: Network; trip: TripState }
         }
         const created=await submit({leg1:{train:draft.first,scheduledArrivalEpoch:arrival},
           leg2:{train:draft.second,scheduledDepartureEpoch:arrival+gap*60,platform:'3'},
-          interchangeId:draft.via,riderProfile:draft.profile})
+          originId:draft.origin,interchangeId:draft.via,destinationId:draft.destination,riderProfile:draft.profile})
         useJourney.getState().monitor(draft)
         follow(created)
       }catch{setError('Trip creation failed. Check the API and schedule, then retry.')}

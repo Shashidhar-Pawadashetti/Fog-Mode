@@ -9,6 +9,8 @@ import app
 
 @pytest.fixture
 def resources(monkeypatch):
+    monkeypatch.delenv("TRUSTED_PROXY_ROLE_ARN", raising=False)
+    monkeypatch.delenv("ENABLE_EMAIL_ALERTS", raising=False)
     with mock_aws():
         monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-south-1")
         db = boto3.resource("dynamodb")
@@ -45,8 +47,17 @@ def resources(monkeypatch):
         yield sns, topic
 
 
+def as_user(request, principal="test-rider"):
+    """Inject a test identity at the gateway boundary, never in a client header."""
+    return {**request, "requestContext": {"authorizer": {"principalId": principal}}}
+
+
 def event(data, action=None):
-    return {"body": json.dumps(data), "pathParameters": {"action": action}}
+    return as_user({"body": json.dumps(data), "pathParameters": {"action": action}})
+
+
+def read_event(trip_id):
+    return as_user({"pathParameters": {"tripId": trip_id}})
 
 
 def new_trip(**options):
@@ -74,6 +85,7 @@ def clock(monkeypatch):
 
 @pytest.fixture
 def publish(resources, monkeypatch):
+    monkeypatch.setenv("ENABLE_EMAIL_ALERTS", "true")
     sns, _ = resources
     real_client = boto3.client
     monkeypatch.setattr(sns, "publish", Mock(wraps=sns.publish))
@@ -97,6 +109,7 @@ def test_demo_flow(publish, clock):
     assert sim(tid, "delay", addMinutes=0)["state"] == "RED"
     sent = [json.loads(call.kwargs["Message"]) for call in publish.call_args_list]
     assert [m["state"] for m in sent] == ["AMBER", "RED"]
+    assert all("riderProfile" not in m and "Simulation only" in m["message"] for m in sent)
     for call in publish.call_args_list:
         assert call.kwargs["MessageAttributes"]["tripId"] == {"DataType": "String", "StringValue": tid}
 
@@ -152,9 +165,9 @@ def test_remaining_stops_follow_inbound_position(resources, clock, monkeypatch):
 
 
 def test_contract_mock_and_errors(resources):
-    result = app.state_handler({"pathParameters": {"tripId": "mock"}}, None)
+    result = app.state_handler(read_event("mock"), None)
     assert json.loads(result["body"])["state"] == "AMBER"
-    missing = app.state_handler({"pathParameters": {"tripId": "unknown"}}, None)
+    missing = app.state_handler(read_event("unknown"), None)
     assert missing["statusCode"] == 404
     invalid = app.create_handler(event({"riderProfile": "unknown"}), None)
     assert invalid["statusCode"] == 400
@@ -184,6 +197,7 @@ def test_subscriptions_filter_by_trip_and_keep_email_out_of_snapshots(resources,
 
 
 def test_invalid_or_failed_subscription_does_not_create_trip(resources, monkeypatch, clock):
+    monkeypatch.setenv("ENABLE_EMAIL_ALERTS", "true")
     sns, topic = resources
     payload = {"leg1": {"train": "L1", "scheduledArrivalEpoch": clock[0] + 600},
                "leg2": {"train": "L2", "scheduledDepartureEpoch": clock[0] + 1800}}
@@ -250,7 +264,7 @@ def test_poller_releases_lease_on_exception(resources, monkeypatch):
 def test_far_poll_uses_five_minutes(resources):
     t = app.now()
     trip = app.create({"leg1": {"train": "L1", "scheduledArrivalEpoch": t + 3600},
-                       "leg2": {"train": "L2", "scheduledDepartureEpoch": t + 4800}})
+                       "leg2": {"train": "L2", "scheduledDepartureEpoch": t + 4800}}, owner="principal:test-rider")
     app.poller({}, None)
     assert 290 <= int(app.trip_by_id(trip["tripId"])["nextPollEpoch"]) - app.now() <= 300
 
@@ -325,7 +339,7 @@ def test_publish_failure_cannot_overwrite_concurrent_reset(publish, clock):
 def test_mock_matches_shared_contract():
     from pathlib import Path
     expected = json.loads((Path(__file__).parents[1] / "contract" / "trip-state.example.json").read_text())
-    result = app.state_handler({"pathParameters": {"tripId": "mock"}}, None)
+    result = app.state_handler(read_event("mock"), None)
     assert json.loads(result["body"]) == expected
 
 
@@ -363,3 +377,175 @@ def test_legacy_route_defaults(resources):
     snapshot = app.view(trip)
     assert snapshot["route"] == app.DEMO_ROUTE
     assert snapshot["interchange"] == {"station": "Hubballi", "distanceKm": 142}
+
+
+def valid_request():
+    return {"leg1": {"train": "L1", "scheduledArrivalEpoch": app.now() + 600},
+            "leg2": {"train": "L2", "scheduledDepartureEpoch": app.now() + 1800}}
+
+
+def test_no_sns_by_default(resources, monkeypatch, clock):
+    client = Mock(side_effect=AssertionError("Unexpected AWS client"))
+    monkeypatch.setattr(app.boto3, "client", client)
+    result = app.create_handler(event({**valid_request(), "email": "demo@example.org"}), None)
+    assert result["statusCode"] == 400 and "disabled" in result["body"]
+    assert app.table("TRIPS_TABLE").scan()["Count"] == 0
+    tid = new_trip()["tripId"]
+    assert sim(tid, "delay", addMinutes=27)["state"] == "RED"
+    clock[0] += 301
+    assert app.poller({}, None)["processed"] == 1
+    trip = app.trip_by_id(tid)
+    assert "pendingAlert" not in trip and "lastAlertId" not in trip
+    client.assert_not_called()
+
+
+def test_user_mode_enforces_signer_and_ownership(resources, monkeypatch, clock):
+    direct_trip = new_trip()["tripId"]
+    signer = "arn:aws:sts::123456789012:assumed-role/fog-proxy"
+    monkeypatch.setenv("TRUSTED_PROXY_ROLE_ARN", signer)
+    monkeypatch.setenv("ENABLE_EMAIL_ALERTS", "true")
+    alice, bob = "alice_example_1234", "bob_example_123456"
+
+    def signed(request, subject=alice):
+        return {**request, "headers": {"X-Fog-Subject": subject},
+                "requestContext": {"identity": {"userArn": signer + "/session"}}}
+
+    request = signed(event({**valid_request(), "ownerId": bob}))
+    assert app.create_handler(event(valid_request()), None)["statusCode"] == 401
+    for headers in ({}, {"X-Fog-Subject": " "}):
+        assert app.create_handler({**request, "headers": headers}, None)["statusCode"] == 401
+    for bad in ({"multiValueHeaders": {"x-fog-subject": [alice, bob]}},
+                {"requestContext": {"identity": {"userArn": signer + "-other/session"}}}):
+        assert app.create_handler({**request, **bad}, None)["statusCode"] == 403
+    email_request = signed(event({**valid_request(), "email": "demo@example.org"}))
+    assert app.create_handler(email_request, None)["statusCode"] == 400
+    result = app.create_handler(request, None)
+    assert result["statusCode"] == 200 and alice not in result["body"]
+    assert json.loads(result["body"])["riderProfile"] == "normal"
+    tid = json.loads(result["body"])["tripId"]
+    assert app.trip_by_id(tid)["ownerId"] == alice
+    read = {"pathParameters": {"tripId": tid}}
+    assert app.state_handler(signed(read), None)["statusCode"] == 200
+    assert app.state_handler(signed(read, bob), None)["statusCode"] == 403
+    assert app.state_handler(signed(read_event(direct_trip)), None)["statusCode"] == 403
+    for action in ("reset", "freeze", "delay"):
+        change = event({"tripId": tid, "addMinutes": 27, "freeze": True}, action)
+        assert app.simulator_handler(signed(change, bob), None)["statusCode"] == 403
+    assert app.trip_by_id(tid)["version"] == 0
+    assert app.simulator_handler(signed(change), None)["statusCode"] == 200
+    assert app.trip_by_id(tid)["ownerId"] == alice
+    monkeypatch.delenv("TRUSTED_PROXY_ROLE_ARN")
+    assert app.state_handler(read, None)["statusCode"] == 401
+
+
+def protected_requests(tid):
+    yield app.state_handler, read_event(tid)
+    yield app.simulator_handler, event({"tripId": tid, "addMinutes": 12}, "delay")
+    yield app.simulator_handler, event({"tripId": tid, "freeze": True}, "freeze")
+    yield app.simulator_handler, event({"tripId": tid}, "reset")
+
+
+def test_owner_can_read_and_simulate_without_exposing_or_replacing_owner(resources, clock):
+    trip = new_trip(ownerId="someone-else")
+    tid = trip["tripId"]
+    assert app.trip_by_id(tid)["ownerId"] == "principal:test-rider"
+    assert "ownerId" not in trip
+    for handler, request in protected_requests(tid):
+        result = handler(request, None)
+        assert result["statusCode"] == 200
+        assert "ownerId" not in json.loads(result["body"])
+        assert app.trip_by_id(tid)["ownerId"] == "principal:test-rider"
+
+
+def test_non_owner_cannot_read_or_change_trip(resources, clock):
+    tid = new_trip()["tripId"]
+    before = app.trip_by_id(tid)
+    feed = app.cache_for(before)
+    for handler, request in protected_requests(tid):
+        other = as_user(request, "other-rider")
+        other["headers"] = {"X-Fog-Subject": before["ownerId"]}
+        assert handler(other, None)["statusCode"] == 403
+    assert app.trip_by_id(tid) == before
+    assert app.cache_for(before) == feed
+
+
+def test_missing_identity_cannot_create_read_or_simulate(resources, monkeypatch):
+    tid = new_trip()["tripId"]
+    load = Mock(side_effect=AssertionError("Unauthenticated access reached storage"))
+    monkeypatch.setattr(app, "load", load)
+    requests = [(app.create_handler, event({**valid_request(), "ownerId": "forged"})),
+                (app.state_handler, read_event("mock")), *protected_requests(tid)]
+    for handler, request in requests:
+        request.pop("requestContext")
+        request["headers"] = {"X-Fog-Subject": "forged", "X-Test-User": "test-rider"}
+        assert handler(request, None)["statusCode"] == 401
+    load.assert_not_called()
+
+
+def test_legacy_trip_cannot_be_claimed_by_first_reader_or_simulator(resources, clock):
+    tid = new_trip()["tripId"]
+    legacy = app.trip_by_id(tid)
+    del legacy["ownerId"]
+    app.save("TRIPS_TABLE", legacy)
+    for handler, request in protected_requests(tid):
+        assert handler(request, None)["statusCode"] == 403
+    assert app.trip_by_id(tid) == legacy
+
+
+def test_authorizer_subject_takes_precedence_over_shared_principal(resources):
+    def with_claims(request, subject, issuer="test-provider"):
+        claims = {"iss": issuer, "sub": subject}
+        auth = {"principalId": "shared", "jwt": {"claims": claims}}
+        return {**request, "requestContext": {"authorizer": auth}}
+
+    result = app.create_handler(with_claims(event(valid_request()), "alice"), None)
+    tid = json.loads(result["body"])["tripId"]
+    read = read_event(tid)
+    assert app.state_handler(with_claims(read, "alice"), None)["statusCode"] == 200
+    assert app.state_handler(with_claims(read, "bob"), None)["statusCode"] == 403
+    assert app.state_handler(with_claims(read, "alice", "other-provider"), None)["statusCode"] == 403
+
+
+def test_empty_or_malformed_gateway_identity_is_unauthenticated(monkeypatch):
+    monkeypatch.delenv("TRUSTED_PROXY_ROLE_ARN", raising=False)
+    for context in (None, {}, {"identity": "test"}, {"authorizer": {"principalId": " "}},
+                    {"authorizer": {"claims": []}}, {"identity": {"userArn": 42}}):
+        request = {"pathParameters": {"tripId": "mock"}, "requestContext": context}
+        assert app.state_handler(request, None)["statusCode"] == 401
+
+
+def test_iam_request_context_supplies_owner_when_no_authorizer(resources):
+    arn = "arn:aws:iam::123456789012:user/demo"
+    context = {"identity": {"userArn": arn}}
+    result = app.create_handler({**event(valid_request()), "requestContext": context}, None)
+    assert result["statusCode"] == 200
+    tid = json.loads(result["body"])["tripId"]
+    assert app.trip_by_id(tid)["ownerId"] == "iam:" + arn
+    assert app.state_handler({**read_event(tid), "requestContext": context}, None)["statusCode"] == 200
+    assert app.state_handler(as_user(read_event(tid), arn), None)["statusCode"] == 403
+
+
+def test_expired_trip_cannot_be_read_or_reset_before_ttl_cleanup(resources, clock):
+    tid = new_trip()["tripId"]
+    clock[0] = int(app.trip_by_id(tid)["expiresAt"])
+    assert app.state_handler(read_event(tid), None)["statusCode"] == 404
+    assert app.simulator_handler(event({"tripId": tid}, "reset"), None)["statusCode"] == 404
+    assert app.trip_by_id(tid)["version"] == 0
+
+
+def test_invalid_payloads_and_internal_errors_are_sanitized(resources, monkeypatch):
+    for raw in ("null", "[]", "{", " " * 16385, "[" * 1100):
+        assert app.create_handler(as_user({"body": raw}), None)["statusCode"] == 400
+    for bad in ({"riderProfile": []}, {"mode": "live"}, {"leg1": []},
+                {"leg1": {"train": "  ", "scheduledArrivalEpoch": app.now() + 600}},
+                {"leg1": {"train": "L1", "scheduledArrivalEpoch": app.now() + 600.5}}):
+        assert app.create_handler(event({**valid_request(), **bad}), None)["statusCode"] == 400
+    tid = new_trip()["tripId"]
+    for value in (True, 2.5, "sensitive@example.org", None):
+        result = app.simulator_handler(event({"tripId": tid, "addMinutes": value}, "delay"), None)
+        assert result["statusCode"] == 400 and "sensitive" not in result["body"]
+    assert app.trip_by_id(tid)["version"] == 0
+    monkeypatch.setattr(app, "load", Mock(side_effect=KeyError("internal-secret")))
+    result = app.state_handler(read_event(tid), None)
+    assert result["statusCode"] == 500 and "internal-secret" not in result["body"]
+    assert result["headers"]["Cache-Control"] == "no-store"

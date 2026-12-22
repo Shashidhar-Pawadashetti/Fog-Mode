@@ -1,7 +1,7 @@
 import { lazy,Suspense,useState } from 'react'
 import { command,follow,refresh,useWatch } from '../api/watch'
-import { createTrip } from '../api/create'
-import { integration } from '../api/service'
+import { createTrip, InvalidTrip } from '../api/create'
+import { emailAlerts, integration } from '../api/service'
 import type { RiderProfile, TripState } from '../api/contract'
 import { customRoute, demoRoute, type TripRoute } from '../api/contract'
 import { StationSearch } from '../StationSearch'
@@ -34,7 +34,8 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
       const result = await task()
       useJourney.setState({ trip: result, refreshError: undefined })
     } catch (e) {
-      setError((e instanceof Error ? e.message : 'Request failed') + (trip ? ' Showing the previous snapshot.' : ''))
+      setError((e instanceof InvalidTrip
+        ? e.message : 'Could not create trip. Check the connection and trip details.') + (trip ? ' Showing the previous snapshot.' : ''))
     } finally {
       setBusy(false)
     }
@@ -67,8 +68,9 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
         e.preventDefault()
         void run(async () => {
           const result = await createTrip(profile, arrival, gap, email, route)
+          useJourney.setState({ rider: profile })
           follow(result)
-          useJourney.setState({ routeDraft: undefined })
+          useJourney.setState({ routeDraft: undefined, plan: undefined })
           useRail.getState().select(null)
           setConfirmEmail(!!email.trim())
           setEmail('')
@@ -87,7 +89,7 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
         </select></label>
         <label>Arrival in minutes<input type="number" min={1} max={1440} value={arrival} onChange={e => setArrival(+e.target.value)}/></label>
         <label>Transfer minutes<input type="number" min={1} max={360} value={gap} onChange={e => setGap(+e.target.value)}/></label>
-        {!integration && <>
+        {emailAlerts && <>
           <label className="recipient">Alert email (optional)
             <input type="email" autoComplete="email" maxLength={254} value={email} onChange={e => setEmail(e.target.value)}/>
           </label>

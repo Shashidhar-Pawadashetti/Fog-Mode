@@ -11,7 +11,7 @@ from decimal import Decimal
 from functools import lru_cache
 from boto3.dynamodb.conditions import Key
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from risk import assess, transition, walking_p80, PROFILES, ORDER
 from seed_data import INBOUND_STOPS_KM, STATIONS, SERVICES
 
@@ -75,37 +75,150 @@ def save(name, item):
 
 
 def response(status, body):
-    return {"statusCode": status, "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"}, "body": encode(body)}
+    headers = {"Content-Type": "application/json", "Cache-Control": "no-store",
+               "X-Content-Type-Options": "nosniff"}
+    return {"statusCode": status, "headers": headers, "body": encode(body)}
+
+
+class MissingRecord(LookupError):
+    pass
+
+
+class InvalidRequest(ValueError):
+    pass
 
 
 def body(event):
-    data = json.loads(event.get("body") or "{}") if "body" in event else event
+    if "body" not in event:
+        if "requestContext" in event:
+            raise InvalidRequest("Missing JSON body")
+        return event
+    raw = event["body"]
+    if (event.get("isBase64Encoded") or not isinstance(raw, str)
+            or len(raw.encode("utf-8")) > 16384):
+        raise InvalidRequest("Expected a JSON body up to 16 KiB")
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise InvalidRequest("Invalid JSON") from None
     if not isinstance(data, dict):
-        raise ValueError("Expected a JSON object")
+        raise InvalidRequest("Expected a JSON object")
     return data
+
+
+def integer(value, field):
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]{1,12}", value):
+        return int(value)
+    if type(value) is not int:
+        raise InvalidRequest(f"{field} must be an integer")
+    return value
+
+
+def label(value, field, limit):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
+        raise InvalidRequest(f"Invalid {field}")
+    return value.strip()
+
+
+class MissingIdentity(Exception):
+    pass
+
+
+def context_fields(parent, key):
+    value = parent.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise MissingIdentity()
+    return value
+
+
+def request_owner(event):
+    """Use gateway identity, never a subject supplied in the trip payload."""
+    context = context_fields(event, "requestContext")
+    identity = context_fields(context, "identity")
+    caller = identity.get("userArn")
+    role = os.getenv("TRUSTED_PROXY_ROLE_ARN")
+    if not role:
+        authorizer = context_fields(context, "authorizer")
+        claims = context_fields(authorizer, "claims") or context_fields(context_fields(authorizer, "jwt"), "claims")
+        # Subject identifiers are unique within their issuing authority.
+        subject = claims.get("sub")
+        if isinstance(subject, str) and subject.strip():
+            return "sub:" + encode([claims.get("iss"), subject])
+        # Separate principal types from each other and from existing proxy subjects.
+        for source, value in (("principal", authorizer.get("principalId")),
+                              ("iam", caller),
+                              ("user", identity.get("user"))):
+            if isinstance(value, str) and value.strip():
+                return f"{source}:{value}"
+        raise MissingIdentity()
+
+    # The configured signer must authenticate the subject. Never use the
+    # proxy's IAM session itself as a fallback for a missing end user.
+    if not caller:
+        raise MissingIdentity()
+    if not isinstance(caller, str) or not re.fullmatch(re.escape(role) + r"/[\w+=,.@-]+", caller):
+        raise PermissionError()
+    headers = event.get("multiValueHeaders") or event.get("headers") or {}
+    values = [value for key, value in headers.items() if key.lower() == "x-fog-subject"]
+    if len(values) == 1 and isinstance(values[0], list):
+        values = values[0]
+    if not values or (len(values) == 1 and isinstance(values[0], str) and not values[0].strip()):
+        raise MissingIdentity()
+    if (len(values) != 1 or not isinstance(values[0], str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", values[0])):
+        raise PermissionError()
+    return values[0]
 
 
 def route_api(fn):
     def wrapped(event, context=None):
         try:
-            return response(200, fn(event))
-        except (ValueError, KeyError, TypeError, OverflowError) as exc:
+            return response(200, fn(event, request_owner(event)))
+        except MissingIdentity:
+            return response(401, {"error": "Authentication required"})
+        except PermissionError:
+            return response(403, {"error": "Access denied"})
+        except InvalidRequest as exc:
             return response(400, {"error": str(exc)})
-        except LookupError:
+        except MissingRecord:
             return response(404, {"error": "Trip or station not found"})
         except ClientError as exc:
             if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
                 return response(409, {"error": "Concurrent update; retry"})
             LOG.error("AWS operation failed: %s", exc.response["Error"]["Code"])
             return response(503, {"error": "Backend temporarily unavailable"})
+        except (BotoCoreError, RuntimeError):
+            LOG.error("Backend unavailable for %s", fn.__name__)
+            return response(503, {"error": "Backend temporarily unavailable"})
+        except Exception as exc:
+            LOG.error("Unexpected %s in %s", type(exc).__name__, fn.__name__)
+            return response(500, {"error": "Internal error"})
     return wrapped
 
 
 def trip_by_id(trip_id):
     trip = load("TRIPS_TABLE", {"tripId": trip_id})
     if not trip:
-        raise LookupError()
+        raise MissingRecord()
     return trip
+
+
+def accessible_trip(trip_id, owner):
+    if not isinstance(trip_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", trip_id):
+        raise InvalidRequest("Invalid tripId")
+    trip = trip_by_id(trip_id)
+    if int(trip["expiresAt"]) <= now():
+        raise MissingRecord()
+    # Never let a caller claim a legacy row simply by knowing its trip ID.
+    if not trip.get("ownerId") or trip["ownerId"] != owner:
+        raise PermissionError()
+    return trip
+
+
+def alerts_enabled():
+    return os.getenv("ENABLE_EMAIL_ALERTS") == "true" and not os.getenv("TRUSTED_PROXY_ROLE_ARN")
 
 
 def station_for(trip):
@@ -114,7 +227,7 @@ def station_for(trip):
         return simulated_interchange(route)
     station = load("STATIONS_TABLE", {"stationId": trip["interchangeId"]})
     if not station:
-        raise LookupError()
+        raise MissingRecord()
     return station
 
 
@@ -135,13 +248,15 @@ def replace_trip(trip):
 
 def subscribe_email(email, trip_id, t):
     """Keep recipient addresses in SNS only. One endpoint can monitor several trips."""
+    if not alerts_enabled():
+        raise InvalidRequest("Email alerts are disabled")
     if not isinstance(email, str) or len(email) > 254 or not email.isascii():
-        raise ValueError("Invalid alert email")
+        raise InvalidRequest("Invalid alert email")
     local, _, domain = email.partition("@")
     if (not re.fullmatch(r"[a-zA-Z0-9_%+'!#$&*/=?^\x60{|}~.-]{1,64}", local)
             or local.startswith(".") or local.endswith(".") or ".." in local
             or not re.fullmatch(r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}", domain)):
-        raise ValueError("Invalid alert email")
+        raise InvalidRequest("Invalid alert email")
     endpoint = f"{local}@{domain.lower()}"
     sns = boto3.client("sns")
     topic = os.environ["ALERT_TOPIC_ARN"]
@@ -153,7 +268,7 @@ def subscribe_email(email, trip_id, t):
                 continue
             arn = sub["SubscriptionArn"]
             if not arn.startswith("arn:"):
-                raise ValueError("Confirm the pending SNS subscription before adding another trip")
+                raise InvalidRequest("Confirm the pending SNS subscription before adding another trip")
             attrs = sns.get_subscription_attributes(SubscriptionArn=arn)["Attributes"]
             ids = json.loads(attrs.get("FilterPolicy", "{}")).get("tripId", [])
             active = []
@@ -168,34 +283,42 @@ def subscribe_email(email, trip_id, t):
                   Attributes={"FilterPolicy": encode({"tripId": [trip_id]})})
 
 
-def create(data):
+def create(data, owner):
+    if not isinstance(owner, str) or not owner.strip():
+        raise MissingIdentity()
     profile = data.get("riderProfile", "normal")
-    if profile not in PROFILES:
-        raise ValueError("riderProfile must be normal, luggage or step-free")
+    if not isinstance(profile, str) or profile not in PROFILES:
+        raise InvalidRequest("riderProfile must be normal, luggage or step-free")
     if data.get("mode", "simulated") != "simulated":
-        raise ValueError("Only simulated mode is supported in this release")
-    leg1, leg2 = data["leg1"], data["leg2"]
-    arrival, departure = int(leg1["scheduledArrivalEpoch"]), int(leg2["scheduledDepartureEpoch"])
+        raise InvalidRequest("Only simulated mode is supported in this release")
+    leg1, leg2 = data.get("leg1"), data.get("leg2")
+    if not isinstance(leg1, dict) or not isinstance(leg2, dict):
+        raise InvalidRequest("Both leg1 and leg2 are required")
+    arrival = integer(leg1.get("scheduledArrivalEpoch"), "scheduledArrivalEpoch")
+    departure = integer(leg2.get("scheduledDepartureEpoch"), "scheduledDepartureEpoch")
     t = now()
     if not t - 60 <= arrival <= t + 24 * 3600 or not arrival < departure <= arrival + 6 * 3600:
-        raise ValueError("Provide a future arrival within 24h and subsequent departure within 6h")
+        raise InvalidRequest("Provide a future arrival within 24h and subsequent departure within 6h")
     route = route_for(data)
     for key, code in route.items():
         if not isinstance(code, str) or code not in directory():
-            raise ValueError(f"Unknown station code for {key}")
+            raise InvalidRequest(f"Unknown station code for {key}")
     if len(set(route.values())) != 3:
-        raise ValueError("Choose three different stations")
+        raise InvalidRequest("Choose three different stations")
     if route == DEMO_ROUTE and not load("STATIONS_TABLE", {"stationId": route["interchangeId"]}):
-        raise ValueError("Station seed data missing")
-    trip = {"tripId": uuid.uuid4().hex, "version": 0, "mode": "simulated", "state": "CLEAR",
+        raise RuntimeError("Station seed data missing")
+    trip = {"tripId": uuid.uuid4().hex, "ownerId": owner, "version": 0, "mode": "simulated", "state": "CLEAR",
             "riderProfile": profile, **route, "routeId": route["interchangeId"] + "-" + route["destinationId"],
-            "leg1": {"train": str(leg1["train"])[:20], "scheduledArrivalEpoch": arrival},
-            "leg2": {"train": str(leg2["train"])[:20], "scheduledDepartureEpoch": departure,
-                     "platform": str(leg2.get("platform", "3"))[:10]},
+            "leg1": {"train": label(leg1.get("train"), "train", 20), "scheduledArrivalEpoch": arrival},
+            "leg2": {"train": label(leg2.get("train"), "train", 20), "scheduledDepartureEpoch": departure,
+                     "platform": label(leg2.get("platform", "3"), "platform", 10)},
             "createdAt": t, "expiresAt": departure + 7200, "nextPollEpoch": t,
             "simDelayMin": 0, "onwardDelayMin": 0, "frozen": False, "pMiss": 0,
             "lastAlertState": "CLEAR", "lastAlertEpoch": 0, "streak": 0, "pendingState": None,
             "nextServices": [], "completed": False}
+    # Ownership is mandatory now, so record demo alert eligibility separately.
+    if alerts_enabled():
+        trip["demoAlerts"] = True
     if "email" in data:
         subscribe_email(data["email"], trip["tripId"], t)
     refresh_feed(trip, t)
@@ -224,7 +347,8 @@ def view(trip, t=None):
     station = station_for(trip)
     feed = cache_for(trip)
     last_report = int(feed.get("lastReportEpoch", trip["createdAt"]))
-    return {"tripId": trip["tripId"], "state": trip["state"], "pMiss": float(trip["pMiss"]),
+    return {"tripId": trip["tripId"], "riderProfile": trip["riderProfile"],
+            "state": trip["state"], "pMiss": float(trip["pMiss"]),
             "dataAgeMin": round(max(0, t - last_report) / 60, 2), "mode": trip["mode"],
             "dataStale": t - last_report >= STALE_AFTER_SECONDS,
             "route": route_for(trip),
@@ -272,11 +396,13 @@ def release_alert(trip, alert, last_epoch, last_state, t):
 def evaluate(trip_id, t=None):
     t = now() if t is None else t
     trip = trip_by_id(trip_id)
+    if int(trip["expiresAt"]) <= t:
+        raise MissingRecord()
     if trip["completed"]:
         return view(trip, t)
     station, feed = station_for(trip), cache_for(trip)
     if not feed:
-        raise ValueError("No feed report")
+        raise RuntimeError("No feed report")
     age = max(0, (t - int(feed["lastReportEpoch"])) / 60)
     arrival = int(feed["etaEpoch"])
     inbound = INBOUND_STOPS_KM if route_for(trip) == DEMO_ROUTE else (station["distanceKm"],)
@@ -301,7 +427,7 @@ def evaluate(trip_id, t=None):
     old_services = trip.get("nextServices", [])
     escalation = ORDER[state] > ORDER[trip["state"]]
     changed = old_services != services and state != "CLEAR" and trip["state"] != "CLEAR"
-    if state == "CLEAR":
+    if state == "CLEAR" or not alerts_enabled() or not trip.get("demoAlerts", "ownerId" not in trip):
         trip.pop("pendingAlert", None)
     elif escalation or changed:
         trip["pendingAlert"] = {"state": state, "services": services, "eventId": uuid.uuid4().hex}
@@ -323,10 +449,12 @@ def evaluate(trip_id, t=None):
     if publish:
         try:
             result = view(trip, t)
-            text = "Connection risk changed. "
+            text = "Simulation only. Train positions, services and risk are illustrative. "
             if result["dataStale"]:
                 text += "The last report is stale. The estimate is uncertain. "
-            message = {"eventId": alert["eventId"], **result,
+            # Rider preferences belong in the authenticated API response only.
+            public = {key: value for key, value in result.items() if key != "riderProfile"}
+            message = {"eventId": alert["eventId"], **public,
                        "message": text + "Confirm departures with station announcements. Do not run."}
             boto3.client("sns").publish(
                 TopicArn=os.environ["ALERT_TOPIC_ARN"],
@@ -348,18 +476,18 @@ def invoke_evaluate(trip_id):
 
 
 @route_api
-def create_trip(event):
-    return view(create(body(event)))
+def create_trip(event, owner):
+    return view(create(body(event), owner))
 
 
 @route_api
-def trip_state(event):
+def trip_state(event, owner):
     trip_id = (event.get("pathParameters") or {}).get("tripId") or (event.get("queryStringParameters") or {}).get("tripId")
     if not trip_id:
-        raise ValueError("tripId required")
+        raise InvalidRequest("tripId required")
     if trip_id == "mock":
         return json.loads(Path(__file__).with_name("mock_trip_state.json").read_text())
-    return view(trip_by_id(trip_id))
+    return view(accessible_trip(trip_id, owner))
 
 
 def next_poll_epoch(trip, t):
@@ -368,21 +496,21 @@ def next_poll_epoch(trip, t):
 
 
 @route_api
-def simulator(event):
+def simulator(event, owner):
     data = body(event)
     action = (event.get("pathParameters") or {}).get("action")
-    trip = trip_by_id(data["tripId"])
+    trip = accessible_trip(data.get("tripId"), owner)
     if trip["completed"] and action != "reset":
-        raise ValueError("Trip has ended; reset or create a new trip")
+        raise InvalidRequest("Trip has ended; reset or create a new trip")
     t = now()
     if action == "delay":
-        add = int(data["addMinutes"])
+        add = integer(data.get("addMinutes"), "addMinutes")
         if not -120 <= add <= 120:
-            raise ValueError("addMinutes must be between -120 and 120")
+            raise InvalidRequest("addMinutes must be between -120 and 120")
         trip["simDelayMin"] = min(180, max(0, int(trip["simDelayMin"]) + add))
     elif action == "freeze":
-        if not isinstance(data["freeze"], bool):
-            raise ValueError("freeze must be boolean")
+        if not isinstance(data.get("freeze"), bool):
+            raise InvalidRequest("freeze must be boolean")
         trip["frozen"] = data["freeze"]
     elif action == "reset":
         elapsed = t - int(trip["createdAt"])
@@ -395,7 +523,7 @@ def simulator(event):
         trip.pop("lastAlertId", None)
         trip.pop("pendingAlert", None)
     else:
-        raise ValueError("Unknown action")
+        raise InvalidRequest("Unknown action")
     trip["nextPollEpoch"] = next_poll_epoch(trip, t)
     replace_trip(trip)
     refresh_feed(trip, t)

@@ -49,6 +49,7 @@ it('encodes the trip ID, sends simulator fields and rejects failed or malformed 
   vi.stubGlobal('fetch', fetcher)
   expect(await api.getState('a/b')).toEqual(trip)
   expect(fetcher.mock.calls[0][0]).toBe('/state/a%2Fb')
+  expect(fetcher.mock.calls[0][1]).toMatchObject({ credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
   const body = { tripId: 'a/b', addMinutes: 15 }
   await api.simulate('delay', body)
   expect(fetcher).toHaveBeenCalledWith('/api/sim/delay', expect.objectContaining({
@@ -56,4 +57,11 @@ it('encodes the trip ID, sends simulator fields and rejects failed or malformed 
   }))
   await expect(api.getState('a/b')).rejects.toThrow('503')
   await expect(api.getState('a/b')).rejects.toThrow()
+})
+
+it('refuses unsupported live feeds and inconsistent simulation metadata', async () => {
+  const t = await mockService('CLEAR').getState('t1')
+  expect(tripSchema.safeParse({ ...t, mode: 'live' }).success).toBe(false)
+  expect(tripSchema.safeParse({ ...t, leg1: { ...t.leg1, positionIsLive: true } }).success).toBe(false)
+  expect(tripSchema.safeParse({ ...t, riderProfile: 'invalid' }).success).toBe(false)
 })

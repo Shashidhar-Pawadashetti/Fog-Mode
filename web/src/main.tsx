@@ -100,7 +100,7 @@ function App() {
       </nav>
       {network && <StationSearch network={network} label="Search stations" onSelect={useRail.getState().select}/>}
       <div className="flex items-center gap-4">
-        <span className="feed">Source: {sourceLabel}</span>
+        <span className="feed">Simulated · {sourceLabel}</span>
         <button className="square theme" aria-label={dark ? 'Light mode' : 'Dark mode'} onClick={() => toggle('dark')}>
           {dark ? <Sun size={19}/> : <Moon size={19}/>}
         </button>

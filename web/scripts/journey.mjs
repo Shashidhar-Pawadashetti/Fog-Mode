@@ -20,7 +20,7 @@ try {
     await page.screenshot({path:'.cache/journey-'+name+'.png'})
     console.log(name,await page.locator('.journey').boundingBox(),errors)
   }
-  await page.goto(preview?.resolvedUrls?.local[0] || process.env.TEST_URL || 'http://127.0.0.1:5173/')
+  await page.goto((preview && preview.resolvedUrls.local[0] + (process.argv.includes('--tracks-only') ? '?tracksOnly' : '')) || process.env.TEST_URL || 'http://127.0.0.1:5173/')
   await button('Start monitoring').waitFor()
   await page.waitForTimeout(3500)
   await shot('planner')

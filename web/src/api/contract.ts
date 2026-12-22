@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 const name = z.string().trim().min(1)
-const epoch = z.number().int().nonnegative()
+const epoch = z.number().int().nonnegative().max(253402300799)
 const km = z.number().nonnegative()
 export const riskState = z.enum(['CLEAR', 'AMBER', 'RED'])
 const service = z.object({ train: name, depEpoch: epoch, platform: name })
@@ -21,7 +21,9 @@ export const tripSchema = z.object({
   pMiss: z.number().min(0).max(1),
   dataAgeMin: z.number().nonnegative(),
   dataStale: z.boolean().optional(),
-  mode: z.enum(['simulated', 'live']),
+  // This release has no verified provider. Reject unsupported provenance.
+  mode: z.literal('simulated'),
+  riderProfile: z.enum(['normal', 'luggage', 'step-free']).optional(),
   interchange: z.object({ station: name, distanceKm: km }),
   leg1: z.object({
     train: name,
@@ -29,7 +31,7 @@ export const tripSchema = z.object({
     etaEpoch: epoch,
     lastReportEpoch: epoch,
     positionKm: km,
-    positionIsLive: z.boolean(),
+    positionIsLive: z.literal(false),
   }),
   leg2: service.extend({ positionKm: km }),
   nextServices: z.array(service),
