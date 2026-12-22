@@ -355,6 +355,15 @@ def test_publish_failure_cannot_overwrite_concurrent_reset(publish, clock):
     assert app.load("ALERT_OUTBOX_TABLE", key)["status"] == "CANCELLED"
 
 
+def test_corridor_geometry_matches_seed_and_mock(resources):
+    mock = json.loads(app.state_handler(read_event("mock"), None)["body"])
+    distances = {code: float(app.load("STATIONS_TABLE", {"stationId": code})["distanceKm"])
+                 for code in ("UBL", "SBC")}
+    assert app.INBOUND_STOPS_KM[-1] == distances["UBL"] == 142.107
+    assert mock["interchange"]["distanceKm"] == mock["leg2"]["positionKm"] == distances["UBL"]
+    assert mock["leg2"]["destinationDistanceKm"] == distances["SBC"] == 611.694
+
+
 def test_mock_matches_shared_contract():
     from pathlib import Path
     expected = json.loads((Path(__file__).parents[1] / "contract" / "trip-state.example.json").read_text())
@@ -395,7 +404,7 @@ def test_legacy_route_defaults(resources):
     del trip["originId"], trip["destinationId"]
     snapshot = app.view(trip)
     assert snapshot["route"] == app.DEMO_ROUTE
-    assert snapshot["interchange"] == {"station": "Hubballi", "distanceKm": 142}
+    assert snapshot["interchange"] == {"station": "Hubballi", "distanceKm": 142.107}
 
 
 def valid_request():
