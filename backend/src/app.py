@@ -488,17 +488,24 @@ def alert_message(result, alert, last_state):
         text = "Connection risk changed. "
     if result["leg2"].get("departureAssumed"):
         text += "The onward train is assumed on schedule. Its departure time is unconfirmed. "
-    if result["mode"] == "live" and result["nextServices"]:
-        text += "Scheduled alternatives (IST): " + ", ".join(
+    text += f'Missed connection risk is {state} ({result["pMiss"]:.0%} model estimate). '
+    age = result["dataAgeMin"]
+    text += "Report age is unknown. " if age is None else f"Report age is {age:g} min. "
+    if result["dataStale"] or age is None:
+        text += "The report is stale or incomplete. Times and risk may have changed. "
+    else:
+        text += "If updates go stale, times and risk may change. "
+    if result["nextServices"]:
+        text += "Later options (IST) include " + " and ".join(
             f'{s["train"]} on {datetime.fromtimestamp(int(s["depEpoch"]), IST):%Y-%m-%d %H:%M} '
-            f'(platform {s["platform"]})' for s in result["nextServices"]) + ". "
-    if result["dataStale"]:
-        text += "The last report is stale. The estimate is uncertain. "
+            f'(platform {s["platform"]})' for s in result["nextServices"][:2]) + ". "
+    else:
+        text += "No later options are shown. "
     if result["mode"] == "simulated":
         text = "Simulation only. Train positions, services and risk are illustrative. " + text
     public = {key: value for key, value in result.items() if key != "riderProfile"}
     message = {"eventId": alert["eventId"], "previousState": last_state, **public,
-               "message": text + "Confirm departures with station announcements. Do not run."}
+               "message": text + "Take your time. Check departures and platforms with station staff."}
     subject = (f"Fog Mode demo: risk eased from {last_state} to {state}" if recovery
                else f"Fog Mode demo: {state} connection risk")
     return {"eventId": alert["eventId"], "tripId": result["tripId"], "state": state,

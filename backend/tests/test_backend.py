@@ -127,6 +127,26 @@ def test_demo_flow(publish, clock):
         assert call.kwargs["MessageAttributes"]["tripId"] == {"DataType": "String", "StringValue": tid}
 
 
+def test_simulated_sns_message_gives_calm_specific_guidance(publish, clock):
+    tid = new_trip()["tripId"]
+    sim(tid, "delay", addMinutes=27)
+    body = json.loads(publish.call_args.kwargs["Message"])
+    text = body["message"]
+    assert text.startswith("Simulation only.")
+    assert "RED" in text and f'{body["pMiss"]:.0%}' in text
+    assert "Report age is 0 min" in text and "stale" in text
+    assert "L3 on" in text and "(platform 2)" in text
+    assert "L4 on" in text and "(platform 1)" in text and "IST" in text
+    assert "Take your time" in text and "station staff" in text
+    assert "run" not in text.lower()
+    for count in (0, 1):
+        snapshot = {**body, "dataStale": True, "dataAgeMin": 8, "nextServices": body["nextServices"][:count]}
+        event = app.alert_message(snapshot, body, "CLEAR")
+        stale = json.loads(event["message"])["message"]
+        assert "8 min" in stale and "report is stale" in stale and "run" not in stale.lower()
+        assert "L4 on" not in stale and ("L3 on" in stale) == bool(count)
+
+
 def test_freeze_and_reset(resources):
     trip = new_trip()
     tid = trip["tripId"]
