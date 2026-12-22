@@ -2,6 +2,7 @@ import { lazy,Suspense,useState } from 'react'
 import { command,follow,refresh,useWatch } from '../api/watch'
 import { createTrip, InvalidTrip } from '../api/create'
 import { emailAlerts, integration } from '../api/service'
+import { LivePlanner } from './LivePlanner'
 import type { RiderProfile, TripState } from '../api/contract'
 import { customRoute, demoRoute, type TripRoute } from '../api/contract'
 import { StationSearch } from '../StationSearch'
@@ -24,7 +25,6 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
   const [arrival, setArrival] = useState(10)
   const [gap, setGap] = useState(20)
   const [email, setEmail] = useState('')
-  const [confirmEmail, setConfirmEmail] = useState(false)
 
   async function run(task: () => Promise<TripState>) {
     if (busy) return
@@ -47,32 +47,38 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
   }
 
   return <>
+  {import.meta.env.VITE_ENABLE_LIVE === 'true' && !!trip && <LivePlanner network={network}/>}
   <fieldset className="local-api" disabled={busy || updating}>
-    <legend>Simulated trip</legend>
-    <p className="hint">{!trip ? 'Choose two legs and a transfer station.' : customRoute(trip.route) ? 'Simulated times and transfer. Map shows stations only.' : 'L1 to L2 via Hubballi.'} {integration && 'Local evaluation only. No email delivery.'}</p>
-    {confirmEmail && <p className="hint" role="status">Check your inbox for an Amazon SNS confirmation if this is your first subscription.</p>}
-    {trip && <>
+    <legend>{trip?.mode === 'replay' ? 'Synthetic replay' : trip?.mode === 'live' ? 'Live monitoring' : trip?.mode === 'hybrid' ? 'What-if controls' : 'Simulated trip'}</legend>
+    <p className="hint">{!trip ? 'Choose two legs and a transfer station.' : trip.mode !== 'simulated' ? '' : customRoute(trip.route) ? 'Simulated times and transfer. Map shows stations only.' : 'L1 to L2 via Hubballi.'} {integration && 'Local evaluation only. No email delivery.'}</p>
+    {trip?.emailStatus === 'pending' && <p className="hint" role="status">Check your inbox for the Amazon SNS confirmation. One confirmation covers your pending trips. Linking can take a few minutes.</p>}
+    {trip?.emailStatus === 'subscribed' && <p className="hint" role="status">Email alerts linked. SNS filter changes may take up to 15 minutes.</p>}
+    {trip?.emailStatus === 'unavailable' && <p className="hint" role="status">Monitoring on screen only. Email needs operator approval. No confirmation was sent.</p>}
+    {trip && trip.mode !== 'live' && trip.mode !== 'replay' && <>
       <div className="local-actions">
         <button onClick={() => update('delay',12)}>+12 min</button>
         <button onClick={() => update('delay')}>New reading</button>
         <button onClick={() => update('delay',15)}>+15 min</button>
-        <button onClick={() => update('freeze')}>{frozen ? 'Resume' : 'Freeze'}</button>
-        <button onClick={() => update('reset')}>Reset</button>
+        <button disabled={frozen || (trip.leg1.delayMin ?? 0) <= 0} onClick={() => update('delay', -Math.min(120, trip.mode === 'hybrid' ? (trip.leg1.overlayDelayMin ?? 0) : (trip.leg1.delayMin ?? 0)))}>
+          Recover {Math.min(120, trip.mode === 'hybrid' ? (trip.leg1.overlayDelayMin ?? 0) : (trip.leg1.delayMin ?? 0))} min
+        </button>
+        {trip.mode === 'simulated' && <><button onClick={() => update('freeze')}>{frozen ? 'Resume' : 'Freeze'}</button>
+        <button onClick={() => update('reset')}>Reset</button></>}
         <button onClick={() => void refresh()}>{problem ? 'Retry' : 'Refresh'}</button>
       </div>
-      <p className="hint">{problem || (frozen ? 'Feed frozen. Resume to apply delays.' : 'Amber needs two readings at least a minute apart. Red can appear immediately. Refresh only reads state.')}</p>
+      <p className="hint">{trip.mode === 'hybrid' ? 'Added delay is simulated, not a change to the provider report.' : problem || (frozen ? 'Feed frozen. Resume to apply delays.' : 'Amber needs two readings at least a minute apart. Red can appear immediately. Refresh only reads state.')}</p>
     </>}
+    {(trip?.mode === 'live' || trip?.mode === 'replay') && <button onClick={() => void refresh()}>Refresh snapshot</button>}
     <details open={!trip || !!draft}>
-      <summary>New connection</summary>
+      <summary>New simulated connection</summary>
       <form onSubmit={e => {
         e.preventDefault()
         void run(async () => {
           const result = await createTrip(profile, arrival, gap, email, route)
-          useJourney.setState({ rider: profile })
+          useJourney.setState({ routeDraft: undefined, plan: undefined, rider: profile })
           follow(result)
-          useJourney.setState({ routeDraft: undefined, plan: undefined })
           useRail.getState().select(null)
-          setConfirmEmail(!!email.trim())
+
           setEmail('')
           return result
         })
@@ -81,7 +87,7 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
           {fields.map(([key, label]) => <StationSearch key={key} network={network} code={route[key]} label={label}
             onSelect={s => choose(key, s.code)}/>)}
         </div>
-        {customRoute(route) ? <p className="hint">Simulate any three stations. Routes and timetables are unverified.
+        {customRoute(route) ? <p className="hint">Illustrative risk only. Distance is straight-line, the base walk averages six minutes and no later trains are modelled.
           <button type="button" className="demo-route" onClick={() => { useJourney.setState({routeDraft:demoRoute}); useRail.getState().select(null) }}>Use Karnataka demo</button>
         </p> : <p className="hint">Choose from {network.stations.length.toLocaleString('en-IN')} station codes across India.</p>}
         <label>Rider<select value={profile} onChange={e => setProfile(e.target.value as RiderProfile)}>
@@ -93,7 +99,7 @@ export function LocalControls({ trip, network }: { trip?: TripState; network: Ne
           <label className="recipient">Alert email (optional)
             <input type="email" autoComplete="email" maxLength={254} value={email} onChange={e => setEmail(e.target.value)}/>
           </label>
-          <p className="hint">Confirm the Amazon SNS email to receive alerts. Leave blank to monitor on screen only.</p>
+          <p className="hint">Only approved addresses can receive a new SNS confirmation. Leave blank to monitor on screen only.</p>
         </>}
         <button type="submit" className="primary">{integration ? "Create local trip" : "Create trip"}</button>
       </form>

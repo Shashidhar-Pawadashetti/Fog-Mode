@@ -19,7 +19,13 @@ it('tracks first observations independently with strict greater-than rule',()=>{
   const red=record(same,{...t,state:'RED'},'normal',4)
   expect(red.notice?.state).toBe('RED')
   expect(red.fog).toBe(2)
-  expect(record(red,t,'normal').notice).toBeUndefined()
+  const eased=record(red,{...t,state:'AMBER'},'normal',5)
+  expect(eased.notice).toMatchObject({ previousState:'RED', state:'AMBER' })
+  const clear=record(eased,t,'normal',6)
+  expect(clear.notice).toMatchObject({ previousState:'AMBER', state:'CLEAR' })
+  expect(record({...clear,notice:undefined},t,'normal',7).notice).toBeUndefined()
+  expect(record(red,t,'normal').notice?.previousState).toBe('RED')
+  expect(record({samples:[]},t,'normal').notice).toBeUndefined()
 })
 it('bounds history and respects profile thresholds',()=>{
   let s:Trace={samples:[]}
@@ -69,4 +75,18 @@ it('keeps the last snapshot during transient errors and recovers', async () => {
   expect(useWatch.getState().problem).toContain('last reading')
   await vi.advanceTimersByTimeAsync(4000)
   expect(useWatch.getState().problem).toBe('')
+})
+
+it('shows an immediate Red warning when the first inbound report arrives before the onward train starts', () => {
+  const pending = tripSchema.parse({ ...t, mode: 'live', source: 'live', riskAvailable: false, pMiss: null })
+  const initial = record({ samples: [] }, pending, 'normal')
+  expect(initial.samples).toHaveLength(0)
+  const red = tripSchema.parse({ ...t, mode: 'live', source: 'live', riskAvailable: true, state: 'RED', pMiss: 1,
+    leg2: { ...t.leg2, departureAssumed: true, delayMin: 0, assumptionReason: 'not_started' } })
+  const alerted = record(initial, red, 'normal')
+  expect(alerted.notice?.state).toBe('RED')
+  expect(alerted.notice?.leg2).toMatchObject({ departureAssumed: true, delayMin: 0, assumptionReason: 'not_started' })
+  const outage = record(alerted, pending, 'normal')
+  expect(outage.notice).toBeUndefined()
+  expect(record(outage, red, 'normal').notice).toBeUndefined()
 })

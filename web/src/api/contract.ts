@@ -17,25 +17,45 @@ export function customRoute(value?: TripRoute) {
 export const tripSchema = z.object({
   tripId: name,
   route: route.optional(),
+  emailStatus: z.enum(['pending', 'subscribed', 'unavailable']).optional(),
   state: riskState,
-  pMiss: z.number().min(0).max(1),
-  dataAgeMin: z.number().nonnegative(),
+  pMiss: z.number().min(0).max(1).nullable(),
+  source: z.enum(['simulated','live']).optional(),
+  riskAvailable: z.boolean().optional(),
+  reportAvailable: z.boolean().optional(),
+  feedStatus: z.string().optional(),
+  alternativesThrough: z.iso.date().nullable().optional(),
+  dataAgeMin: z.number().nonnegative().nullable(),
   dataStale: z.boolean().optional(),
-  // This release has no verified provider. Reject unsupported provenance.
-  mode: z.literal('simulated'),
   riderProfile: z.enum(['normal', 'luggage', 'step-free']).optional(),
+  mode: z.enum(['simulated', 'live', 'hybrid', 'replay']),
   interchange: z.object({ station: name, distanceKm: km }),
   leg1: z.object({
     train: name,
-    delayMin: z.number(),
-    etaEpoch: epoch,
-    lastReportEpoch: epoch,
-    positionKm: km,
-    positionIsLive: z.literal(false),
+    delayMin: z.number().nullable(),
+    scheduledArrivalEpoch: epoch.optional(),
+    overlayDelayMin: z.number().optional(),
+    etaEpoch: epoch.nullable(),
+    lastReportEpoch: epoch.nullable(),
+    positionKm: km.nullable(),
+    positionIsLive: z.boolean(),
   }),
-  leg2: service.extend({ positionKm: km }),
+  leg2: service.extend({
+    positionKm: km.nullable(),
+    delayMin: z.number().nullable().optional(),
+    departureIsEstimate: z.boolean().optional(),
+    departureAssumed: z.boolean().optional(),
+    assumptionReason: z.enum(['not_started', 'no_report']).nullable().optional(),
+  }),
   nextServices: z.array(service),
-})
+}).refine(t => {
+  if (t.mode === 'live' || t.mode === 'hybrid') return t.source === 'live'
+  if (t.source === 'live' || t.leg1.positionIsLive) return false
+  // Replay can be waiting for its first synthetic report.
+  return t.mode === 'replay' || (t.pMiss !== null && t.dataAgeMin !== null &&
+    t.leg1.delayMin !== null && t.leg1.etaEpoch !== null && t.leg1.lastReportEpoch !== null &&
+    t.leg1.positionKm !== null && t.leg2.positionKm !== null)
+}, 'Inconsistent feed or simulation data')
 
 export type RiskState = z.infer<typeof riskState>
 export type TripState = z.infer<typeof tripSchema>

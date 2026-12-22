@@ -1,15 +1,21 @@
 # Fog Mode web
 
-For local development without AWS, run `npm ci` and `npm run dev -- --mode mock`. See the [release checklist](../README.md) for public hosting. The default demo uses AWS. Start the [loopback signing proxy](../backend/README.md) with a demo profile and the deployed API stage URL. Run these commands in `web` with Node 22.12+ and npm.
+For local development without AWS, run `npm ci` and `npm run dev -- --mode mock`. See the [release checklist](../README.md) for public hosting.
+
+Use the simulated backend for AWS rehearsals. Leave `VITE_ENABLE_LIVE` unset. The [offline replay planner](../backend/README.md#offline-replay-windows-powershell) uses invented trains 90001–90003. Live and hybrid require a RailRadar key in backend SSM and spend provider quota. Neither needs a browser key.
+
+When the inbound report is usable and the onward train has no report yet, **Assumed on schedule** means the model uses zero onward delay. A cancellation or diversion prevents an estimate. Live alternatives show the IST boarding date and can extend through the following day. Check the last date searched and verify scheduled or unknown platforms at the station.
+
+The default demo uses AWS. Start the [loopback signing proxy](../backend/README.md) with a demo profile and the deployed API stage URL. Run these commands in `web` with Node 22.12+ and npm.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open `http://127.0.0.1:5174/` and check the **Simulated · AWS** badge. Create a connection via Hubballi or select three stations anywhere in India. The browser polls four seconds after each read. It retains the last snapshot during transient errors and clears it on a 401, 403 or 404. Email is off by default. Keep `VITE_ENABLE_EMAIL_ALERTS=false` during development. Only a trusted shared cloud demo with [backend opt-in](../backend/README.md#signed-demo) can use this feature. No trip is created automatically. The badge identifies the selected backend. The train reports and later departures are simulated, even in AWS mode.
+Open `http://127.0.0.1:5174/` and check the **Simulated · AWS** badge. For the full demo, choose **Use Karnataka demo** if necessary, then create the Belagavi (BGM) → Hubballi (UBL) → KSR Bengaluru (SBC) connection. Alternatively select three stations anywhere in India for an illustrative, station-only simulation. The browser polls four seconds after each read. It retains the last snapshot during transient errors and clears it on a 401, 403 or 404. Email is off by default. Keep `VITE_ENABLE_EMAIL_ALERTS=false` during development. Only a trusted shared cloud demo with [backend opt-in](../backend/README.md#signed-demo) can use this feature. No trip is created automatically. The badge identifies the selected backend. The train reports and later departures are simulated, even in AWS mode.
 
-For the default connection, add 12 minutes of delay. Amber needs a second evaluation at least 60 seconds later. With the scheduler running this happens automatically, or click **New reading** after a minute. Add 15 more minutes for immediate Red. **Freeze** stops new telemetry. A separate stale warning appears at five minutes. **Reset** restarts both legs, even after arrival.
+For the default connection, add 12 minutes of delay. Amber needs a second evaluation at least 60 seconds later. With the scheduler running this happens automatically, or click **New reading** after a minute. Add 15 more minutes for immediate Red. Click **Recover 27 min** to remove the delay and demonstrate the immediate on-screen risk decrease or recovery when the risk crosses the exit threshold. Email recovery waits for the backend cooldown (five minutes by default) and the next eligible evaluation; a new risk escalation can cancel an obsolete queued recovery. **Freeze** stops new telemetry. A separate stale warning appears at five minutes. **Reset** restarts both legs, even after arrival.
 
 The app uses local railway geometry. [OpenFreeMap](https://openfreemap.org/quick_start/) supplies the online vector basemap and label fonts. The browser needs WebGL 2.
 
@@ -36,13 +42,13 @@ Copy `.env.example` to `.env.local` for overrides and restart Vite. All VITE var
 - `VITE_DATA_SOURCE=cloud` is the default. The dev server forwards `/api` to the local signing proxy on port 3002. Use `--mode cloud` to override a local mock setting. Set `VITE_TRIP_ID` to open an existing trip. Leave it blank to start at the creation form.
 - `VITE_DATA_SOURCE=mock` uses read-only `mocks/{clear,amber,red}.json`. Pick a starting fixture with `VITE_MOCK_STATE=CLEAR`, `AMBER` or `RED`.
 - `VITE_DATA_SOURCE=http` reads from `VITE_TRIP_STATE_URL`, a full URL or origin-relative path containing `{tripId}`. Set `VITE_TRIP_ID` for an existing trip and `VITE_RIDER_PROFILE` to `normal`, `luggage` or `step-free` when the API omits the profile. Set `VITE_API_BASE_URL` to enable POST `/create-trip`, `/sim/delay`, `/sim/freeze` and `/sim/reset`.
-- Lambda determines `state`, `pMiss` and `dataStale`. This build accepts only `mode: simulated` and `leg1.positionIsLive: false`. The frontend validates the JSON shape and requires the response ID to match the requested trip exactly.
+- Lambda determines `state`, `pMiss` and `dataStale`. Simulated and replay snapshots cannot claim live positions or a live feed. Live and hybrid snapshots require `source: live`. Hybrid delay overlays are simulated. The frontend validates the JSON shape and requires the response ID to match the requested trip exactly.
 
 ## India station directory
 
 The bundled snapshot contains 9,831 distinct station codes across 32 states and union territories. Use **India** to zoom out, or search by code, name, historical alias, region or available local label. Only major stations appear at the lowest zoom levels. Select a point for station details, then use **From here**, **Change here** or **To here** to add it to a new connection. **Fit corridor** or **Fit journey** returns to the active route.
 
-In cloud and integration mode, choose **From**, **Change at** and **To** in **New connection**. Try NDLS → HWH → MAS. The app simulates a connection using the arrival and transfer minutes you supply. It cannot verify whether trains run between those stations. The map shows three locations for these trips. The BGM → UBL → SBC demo alone includes mapped train progress, intermediate calls and synthetic later services. Mock playback remains limited to the corridor timetable.
+In cloud and integration mode, choose **From**, **Change at** and **To** in **New connection**. Try NDLS → HWH → MAS. The app simulates a connection using the arrival and transfer minutes you supply. It uses great-circle distance, an illustrative six-minute average walk before profile adjustments, and placeholder risk estimates. It cannot verify whether trains run between those stations or provide later departures. The map shows three locations for these trips. The BGM → UBL → SBC demo alone includes mapped train progress, intermediate calls and synthetic later services. Mock playback remains limited to the corridor timetable.
 
 In a December 2026 cross-check, 7,244 of 7,311 distinct codes parsed from the [Indian Railways passenger list of 1 December 2022](https://indianrailways.gov.in/Railway_station_zone-category_wise_list.pdf) matched a primary code or alias. The PDF extraction was partial. The other 67 include locations marked closed and entries without a reliable match. This check measures overlap with a historical sample. It cannot establish current operating status or national completeness.
 
@@ -132,7 +138,7 @@ Indian Railways [Southern Zone timetable, 15 August 2018, PDF page 144](https://
 
 ## Next phase
 
-Confirm deployed API authentication and SNS delivery before a cloud rehearsal.
+Confirm API authentication before a cloud rehearsal. Keep email disabled during development.
 
 ## HTTP monitoring and backup demos
 

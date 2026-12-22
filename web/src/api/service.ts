@@ -25,8 +25,8 @@ export class TripApiError extends Error {
   }
 }
 
-export async function checkedFetch(url: string, init: RequestInit) {
-  const timeout = AbortSignal.timeout(10000)
+export async function checkedFetch(url: string, init: RequestInit, timeoutMs = 10000) {
+  const timeout = AbortSignal.timeout(timeoutMs)
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
   const response = await fetch(url, { ...init, signal, cache: 'no-store', credentials: 'same-origin', redirect: 'error' })
   if (!response.ok) throw new TripApiError(response.status)
@@ -62,7 +62,7 @@ export const isMock = source === 'mock'
 const loopback = integration || source === 'cloud'
 export const apiBase = loopback ? '/api' : import.meta.env.VITE_API_BASE_URL
 export const apiControls = !isMock && !!apiBase
-export const tripId = import.meta.env.VITE_TRIP_ID?.trim() || (integration ? 'mock' : isMock ? 'fixture' : '')
+export const tripId = import.meta.env.VITE_TRIP_ID?.trim() || (integration && import.meta.env.VITE_ENABLE_LIVE !== 'true' ? 'mock' : isMock ? 'fixture' : '')
 export const trips = isMock
   ? mockService(riskState.catch('CLEAR').parse(import.meta.env.VITE_MOCK_STATE))
   : httpService(loopback ? '/api/trip-state/{tripId}'

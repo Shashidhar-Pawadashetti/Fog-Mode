@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Fog Mode backend demo - simulator only
+Description: Fog Mode backend - simulated by default, opt-in RailRadar
 Parameters:
   TrustedProxyRoleName:
     Type: String
@@ -12,11 +12,49 @@ Parameters:
     Default: 'false'
     AllowedValues: ['true', 'false']
     Description: Allow SNS subscriptions and publishing in the shared demo only.
+  FeedMode:
+    Type: String
+    Default: simulated
+    AllowedValues: [simulated, live, hybrid]
+  RailRadarKeyParameter:
+    Type: String
+    Default: /fog-mode/railradar/api-key
+    AllowedPattern: '^/[A-Za-z0-9_./-]+$'
+    Description: Name of an existing SSM SecureString, never the API key itself.
+  RailRadarBillingPeriod:
+    Type: String
+    Default: '2026-12'
+    AllowedPattern: '^[A-Za-z0-9_-]{1,64}$'
+    Description: Stable quota period identifier; change only after confirmed provider billing reset.
+  RailRadarMonthlyLimit:
+    Type: Number
+    Default: 500
+    MinValue: 1
+    MaxValue: 500
+    Description: Local request budget for the chosen provider billing period.
+  RailRadarDailyLimit:
+    Type: Number
+    Default: 500
+    MinValue: 1
+    MaxValue: 500
+    Description: Optional UTC-day cap. Defaults to the full monthly allowance and cannot exceed it.
+  RailRadarMinuteLimit:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    MaxValue: 30
   DemoOperatorArn:
     Type: String
     Default: ''
     Description: Optional IAM role ARN allowed to assume the limited demo API role.
     AllowedPattern: '^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+$'
+  AlertEmailHashes:
+    Type: String
+    Default: ''
+    NoEcho: true
+    MaxLength: 1949
+    AllowedPattern: '^([a-f0-9]{64}(,[a-f0-9]{64})*)?$'
+    Description: SHA-256 hashes of approved lowercase email addresses, comma separated. Empty disables new confirmations.
   AlertCooldownSeconds:
     Type: Number
     Default: 300
@@ -33,6 +71,7 @@ Parameters:
 Conditions:
   UserMode: !Not [!Equals [!Ref TrustedProxyRoleName, '']]
   EmailEnabled: !And [!Equals [!Ref EnableEmailAlerts, 'true'], !Not [!Condition UserMode]]
+  UseRailRadar: !Not [!Equals [!Ref FeedMode, simulated]]
   CreateDemoRole: !Not [!Equals [!Ref DemoOperatorArn, '']]
   ReservePollerSlot: !Equals [!Ref ReservePollerConcurrency, 'true']
 Globals:
@@ -48,6 +87,12 @@ Globals:
           - !Sub 'arn:${AWS::Partition}:sts::${AWS::AccountId}:assumed-role/${TrustedProxyRoleName}'
           - ''
         ENABLE_EMAIL_ALERTS: !If [EmailEnabled, 'true', 'false']
+        FEED_MODE: !Ref FeedMode
+        RAILRADAR_KEY_PARAMETER: !Ref RailRadarKeyParameter
+        RAILRADAR_BILLING_PERIOD: !Ref RailRadarBillingPeriod
+        RAILRADAR_MONTHLY_LIMIT: !Ref RailRadarMonthlyLimit
+        RAILRADAR_DAILY_LIMIT: !Ref RailRadarDailyLimit
+        RAILRADAR_MINUTE_LIMIT: !Ref RailRadarMinuteLimit
         TRIPS_TABLE: !Ref Trips
         FEED_TABLE: !Ref FeedCache
         STATIONS_TABLE: !Ref Stations
@@ -93,6 +138,7 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FogApi}/dev/GET/trip-state/*'
                   - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FogApi}/dev/POST/create-trip'
+                  - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FogApi}/dev/POST/planner/trains'
                   - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FogApi}/dev/POST/sim/delay'
                   - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FogApi}/dev/POST/sim/freeze'
                   - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FogApi}/dev/POST/sim/reset'
@@ -111,6 +157,7 @@ Resources:
         - AttributeName: tripId
           KeyType: HASH
       GlobalSecondaryIndexes:
+        # mode stores simulated#0 through simulated#7. Preserve the legacy schema.
         - IndexName: DueTrips
           KeySchema:
             - AttributeName: mode
@@ -159,6 +206,30 @@ Resources:
           KeyType: HASH
         - AttributeName: offsetMin
           KeyType: RANGE
+  PlannerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.planner_handler
+      Policies:
+        - Statement:
+            - Effect: !If [UseRailRadar, Allow, Deny]
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+              Resource: !GetAtt FeedCache.Arn
+      Events:
+        Search:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FogApi
+            Path: /planner/trains
+            Method: post
+  PlannerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${PlannerFunction}'
+      RetentionInDays: 7
   CreateTripFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -166,11 +237,19 @@ Resources:
       Environment:
         Variables:
           ALERT_TOPIC_ARN: !If [EmailEnabled, !Ref Alerts, !Ref 'AWS::NoValue']
+          ALERT_EMAIL_HASHES: !If [EmailEnabled, !Ref AlertEmailHashes, !Ref 'AWS::NoValue']
       Policies:
+        - Statement:
+            - Effect: !If [UseRailRadar, Allow, Deny]
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
         - Statement:
             - Effect: Allow
               Action: [dynamodb:GetItem, dynamodb:PutItem]
-              Resource: [!GetAtt Trips.Arn, !GetAtt FeedCache.Arn]
+              Resource: !GetAtt Trips.Arn
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+              Resource: !GetAtt FeedCache.Arn
             - Effect: Allow
               Action: dynamodb:GetItem
               Resource: !GetAtt Stations.Arn
@@ -231,9 +310,15 @@ Resources:
       Handler: app.simulator_handler
       Policies:
         - Statement:
+            - Effect: !If [UseRailRadar, Allow, Deny]
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
             - Effect: Allow
               Action: [dynamodb:GetItem, dynamodb:PutItem]
-              Resource: [!GetAtt Trips.Arn, !GetAtt FeedCache.Arn]
+              Resource: !GetAtt Trips.Arn
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+              Resource: !GetAtt FeedCache.Arn
             - Effect: Allow
               Action: dynamodb:GetItem
               Resource: !GetAtt Stations.Arn
@@ -260,11 +345,24 @@ Resources:
       Handler: app.poller
       Policies:
         - Statement:
+            - Effect: !If [UseRailRadar, Allow, Deny]
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RailRadarKeyParameter}'
+        - Statement:
+            - !If
+              - EmailEnabled
+              - Effect: Allow
+                Action:
+                  - sns:ListSubscriptionsByTopic
+                  - sns:GetSubscriptionAttributes
+                  - sns:SetSubscriptionAttributes
+                Resource: !Ref Alerts
+              - !Ref 'AWS::NoValue'
             - Effect: Allow
               Action: [dynamodb:GetItem, dynamodb:PutItem]
               Resource: !GetAtt Trips.Arn
             - Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem]
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
               Resource: !GetAtt FeedCache.Arn
             - Effect: Allow
               Action: dynamodb:GetItem

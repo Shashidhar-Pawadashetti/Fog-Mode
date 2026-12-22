@@ -52,7 +52,7 @@ export function schedule(network: Network, trip: TripState, reverse = false, pla
     { id: trip.leg1.train, name: 'Malaprabha', codes: inbound.slice(plan ? inbound.indexOf(plan.origin) : 0), limit: 105 },
     { id: trip.leg2.train, name: 'Tungabhadra', codes: outbound.slice(0, plan ? outbound.indexOf(plan.destination)+1 : undefined), limit: 115 },
   ]
-  const connection = Math.max(0, trip.leg2.depEpoch - trip.leg1.etaEpoch + trip.leg1.delayMin * 60)
+  const connection = Math.max(0, trip.leg2.depEpoch - (trip.leg1.etaEpoch ?? trip.leg2.depEpoch) + (trip.leg1.delayMin ?? 0) * 60)
   const runs: Run[] = []
   let start = 0
   for (const route of reverse ? [...routes].reverse() : routes) {

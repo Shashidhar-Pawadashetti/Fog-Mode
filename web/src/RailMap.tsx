@@ -196,7 +196,7 @@ export default function RailMap({ network }: { network: Network }) {
 
   useEffect(() => {
     const label = container.current?.querySelector('.hub-selected')
-    if (label && trip && selected && (isMock || view === 'journey')) label.textContent = title(selected) + ' · P(miss) ' + Math.round(trip.pMiss*100) + '%'
+    if (label && trip && trip.pMiss !== null && selected && (isMock || view === 'journey')) label.textContent = title(selected) + ' · P(miss) ' + Math.round(trip.pMiss*100) + '%'
   }, [selected,trip,plan,view])
 
   useEffect(() => {
@@ -209,9 +209,9 @@ export default function RailMap({ network }: { network: Network }) {
   }, [network, focus, selected, plan, routeKey])
 
   return <>
-    <div ref={container} data-risk={customRoute(trip?.route) && view === 'corridor' ? undefined : trip?.state} className="absolute inset-0" aria-label="India railway map" />
+    <div ref={container} data-risk={trip?.riskAvailable === false ? undefined : customRoute(trip?.route) && view === 'corridor' ? undefined : trip?.state} className="absolute inset-0" aria-label="India railway map" />
     {ready && !nationwide && isMock && <Trains key={String(demo)} map={ready} network={network}/>}
-    {ready && !nationwide && !isMock && line && trip && !customRoute(trip.route) &&
+    {ready && !nationwide && !isMock && line && trip && (trip.mode === 'simulated' || trip.mode === 'live' && trip.leg1.positionKm !== null) && !customRoute(trip.route) &&
       <Reported key={trip.tripId} map={ready} line={line} trip={trip}
         hub={network.stations.find(s=>s.code==='UBL')?.km ?? trip.interchange.distanceKm}/>}
     {offline && <button className="panel offline-mode" onClick={()=>{setError('');setOffline(false)}}>Tracks only · Retry basemap</button>}

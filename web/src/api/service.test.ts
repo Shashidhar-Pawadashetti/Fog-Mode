@@ -59,9 +59,13 @@ it('encodes the trip ID, sends simulator fields and rejects failed or malformed 
   await expect(api.getState('a/b')).rejects.toThrow()
 })
 
-it('refuses unsupported live feeds and inconsistent simulation metadata', async () => {
+it('requires matching provider and simulation metadata', async () => {
   const t = await mockService('CLEAR').getState('t1')
   expect(tripSchema.safeParse({ ...t, mode: 'live' }).success).toBe(false)
+  expect(tripSchema.safeParse({ ...t, source: 'live' }).success).toBe(false)
+  expect(tripSchema.safeParse({ ...t, mode: 'hybrid', source: 'simulated' }).success).toBe(false)
+  expect(tripSchema.safeParse({ ...t, mode: 'replay', source: 'live' }).success).toBe(false)
+  expect(tripSchema.safeParse({ ...t, mode: 'live', source: 'live' }).success).toBe(true)
   expect(tripSchema.safeParse({ ...t, leg1: { ...t.leg1, positionIsLive: true } }).success).toBe(false)
   expect(tripSchema.safeParse({ ...t, riderProfile: 'invalid' }).success).toBe(false)
 })

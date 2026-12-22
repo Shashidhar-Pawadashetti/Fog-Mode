@@ -1,4 +1,5 @@
 """Lambda handlers. Internal storage uses Decimal; external JSON uses numbers."""
+import hashlib
 import json
 import logging
 import math
@@ -7,6 +8,7 @@ from pathlib import Path
 import re
 import time
 import uuid
+from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
 from boto3.dynamodb.conditions import Key
@@ -14,11 +16,21 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 from risk import assess, transition, walking_p80, PROFILES, ORDER
 from seed_data import INBOUND_STOPS_KM, STATIONS, SERVICES
+from railradar import FeedUnavailable, IST
+import live_trips
+from simulated_feed import SimulatedFeed
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(logging.INFO)
 STALE_AFTER_SECONDS = 300
+# Keep the existing DueTrips key schema. Only the stored mode is suffixed.
+POLL_SHARDS = 8
 DEMO_ROUTE = {"originId": "BGM", "interchangeId": "UBL", "destinationId": "SBC"}
+
+
+def poll_key(trip_id, mode="simulated"):
+    return f"{mode}#{int(trip_id[:8], 16) % POLL_SHARDS}"
+
 
 
 @lru_cache(maxsize=1)
@@ -182,6 +194,8 @@ def route_api(fn):
             return response(403, {"error": "Access denied"})
         except InvalidRequest as exc:
             return response(400, {"error": str(exc)})
+        except FeedUnavailable:
+            return response(503, {"error": "RailRadar temporarily unavailable; try later or choose the simulator"})
         except MissingRecord:
             return response(404, {"error": "Trip or station not found"})
         except ClientError as exc:
@@ -224,11 +238,34 @@ def alerts_enabled():
 def station_for(trip):
     route = route_for(trip)
     if route != DEMO_ROUTE:
-        return simulated_interchange(route)
-    station = load("STATIONS_TABLE", {"stationId": trip["interchangeId"]})
-    if not station:
-        raise MissingRecord()
+        station = simulated_interchange(route)
+    else:
+        station = load("STATIONS_TABLE", {"stationId": trip["interchangeId"]})
+        if not station:
+            raise MissingRecord()
+    if trip.get("mode", "simulated").partition("#")[0] != "simulated":
+        station = {**station, "distanceKm": float(trip["leg1"]["destinationDistanceKm"]) - float(trip["leg1"]["originDistanceKm"])}
     return station
+
+
+def rail_feed():
+    return live_trips.provider(table("FEED_TABLE"))
+
+
+def is_real(trip):
+    return trip["mode"].partition("#")[0] in {"live", "hybrid", "replay"}
+
+
+def live_cache(trip, t):
+    if not live_trips.allowed_mode(trip["mode"].partition("#")[0]):
+        report = {"source": "live", "reportAvailable": False, "riskAvailable": False, "feedStatus": "disabled"}
+    else:
+        report = live_trips.project(rail_feed(), trip, t)
+    if trip["mode"].partition("#")[0] == "replay":
+        report.update(source="simulated", positionIsLive=False)
+    report.update(trainKey=trip["tripId"], expiresAt=int(trip["expiresAt"]))
+    save("FEED_TABLE", report)
+    return report
 
 
 def cache_for(trip):
@@ -239,6 +276,8 @@ def replace_trip(trip):
     """Optimistic concurrency for poller and simulator writes."""
     if trip["completed"]:
         trip.pop("nextPollEpoch", None)  # Remove from the sparse due-time index.
+    elif trip["mode"] == "simulated" and "nextPollEpoch" in trip:
+        trip["mode"] = poll_key(trip["tripId"])
     previous = int(trip.get("version", 0))
     trip["version"] = previous + 1
     table("TRIPS_TABLE").put_item(Item=to_db(trip), ConditionExpression="#v = :v",
@@ -246,8 +285,12 @@ def replace_trip(trip):
                                   ExpressionAttributeValues={":v": previous})
 
 
-def subscribe_email(email, trip_id, t):
-    """Keep recipient addresses in SNS only. One endpoint can monitor several trips."""
+def email_digest(endpoint):
+    return hashlib.sha256(endpoint.lower().encode("utf-8")).hexdigest()
+
+
+def subscribe_email(email, trip, t):
+    """Keep raw addresses in SNS only. Never initiate an unapproved confirmation."""
     if not alerts_enabled():
         raise InvalidRequest("Email alerts are disabled")
     if not isinstance(email, str) or len(email) > 254 or not email.isascii():
@@ -258,19 +301,54 @@ def subscribe_email(email, trip_id, t):
             or not re.fullmatch(r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}", domain)):
         raise InvalidRequest("Invalid alert email")
     endpoint = f"{local}@{domain.lower()}"
+    digest = email_digest(endpoint)
+    status = link_subscription(digest, trip["tripId"], t)
+    if status is None:
+        approved = os.getenv("ALERT_EMAIL_HASHES", "").split(",")
+        if digest not in approved:
+            trip["emailStatus"] = "unavailable"
+            return
+        # A conditional claim also covers concurrent creates and SNS list lag.
+        cache = table("FEED_TABLE")
+        key = {"trainKey": "confirmation#" + digest}
+        try:
+            cache.put_item(Item={**key, "expiresAt": t + 300},
+                           ConditionExpression="attribute_not_exists(trainKey) OR expiresAt <= :t",
+                           ExpressionAttributeValues={":t": t})
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+        else:
+            try:
+                boto3.client("sns").subscribe(
+                    TopicArn=os.environ["ALERT_TOPIC_ARN"], Protocol="email", Endpoint=endpoint,
+                    Attributes={"FilterPolicy": encode({"tripId": [trip["tripId"]]})})
+            except Exception:
+                cache.delete_item(Key=key)
+                raise
+        status = "pending"
+    trip["emailStatus"] = status
+    if status == "pending":
+        trip["pendingEmailDigest"] = digest
+
+
+def link_subscription(digest, trip_id, t):
+    """Link an existing endpoint, never send a confirmation from the scheduler."""
     sns = boto3.client("sns")
     topic = os.environ["ALERT_TOPIC_ARN"]
-    # SNS deduplicates by topic and endpoint. Preserve other active trips when
-    # a confirmed recipient starts another journey on this topic.
     for page in sns.get_paginator("list_subscriptions_by_topic").paginate(TopicArn=topic):
         for sub in page["Subscriptions"]:
-            if sub["Protocol"] != "email" or sub["Endpoint"] != endpoint:
+            if sub["Protocol"] != "email" or email_digest(sub["Endpoint"]) != digest:
                 continue
             arn = sub["SubscriptionArn"]
             if not arn.startswith("arn:"):
-                raise InvalidRequest("Confirm the pending SNS subscription before adding another trip")
+                return "pending"
             attrs = sns.get_subscription_attributes(SubscriptionArn=arn)["Attributes"]
+            if attrs.get("PendingConfirmation") == "true":
+                return "pending"
             ids = json.loads(attrs.get("FilterPolicy", "{}")).get("tripId", [])
+            if trip_id in ids:
+                return "subscribed"
             active = []
             for previous_id in ids:
                 previous = load("TRIPS_TABLE", {"tripId": previous_id})
@@ -278,9 +356,26 @@ def subscribe_email(email, trip_id, t):
                     active.append(previous_id)
             sns.set_subscription_attributes(SubscriptionArn=arn, AttributeName="FilterPolicy",
                                             AttributeValue=encode({"tripId": active + [trip_id]}))
-            return
-    sns.subscribe(TopicArn=topic, Protocol="email", Endpoint=endpoint,
-                  Attributes={"FilterPolicy": encode({"tripId": [trip_id]})})
+            return "subscribed"
+    return None
+
+
+def can_alert(trip):
+    return (alerts_enabled() and trip.get("demoAlerts", "ownerId" not in trip)
+            and trip["mode"].partition("#")[0] in {"simulated", "live"})
+
+
+def reconcile_email(trip, t):
+    if "pendingEmailDigest" not in trip or not can_alert(trip):
+        return
+    try:
+        status = link_subscription(trip["pendingEmailDigest"], trip["tripId"], t)
+    except ClientError as exc:
+        LOG.warning("Email linking deferred: %s", exc.response["Error"]["Code"])
+        return
+    if status == "subscribed":
+        trip["emailStatus"] = status
+        del trip["pendingEmailDigest"]
 
 
 def create(data, owner):
@@ -289,16 +384,15 @@ def create(data, owner):
     profile = data.get("riderProfile", "normal")
     if not isinstance(profile, str) or profile not in PROFILES:
         raise InvalidRequest("riderProfile must be normal, luggage or step-free")
-    if data.get("mode", "simulated") != "simulated":
-        raise InvalidRequest("Only simulated mode is supported in this release")
+    mode = data.get("mode", "simulated")
+    if not isinstance(mode, str) or mode not in {"simulated", "live", "hybrid", "replay"} or not live_trips.allowed_mode(mode):
+        raise InvalidRequest("Requested feed mode is disabled")
+    if mode in {"hybrid", "replay"} and data.get("email"):
+        raise InvalidRequest("What-if trips do not send email alerts")
     leg1, leg2 = data.get("leg1"), data.get("leg2")
     if not isinstance(leg1, dict) or not isinstance(leg2, dict):
         raise InvalidRequest("Both leg1 and leg2 are required")
-    arrival = integer(leg1.get("scheduledArrivalEpoch"), "scheduledArrivalEpoch")
-    departure = integer(leg2.get("scheduledDepartureEpoch"), "scheduledDepartureEpoch")
     t = now()
-    if not t - 60 <= arrival <= t + 24 * 3600 or not arrival < departure <= arrival + 6 * 3600:
-        raise InvalidRequest("Provide a future arrival within 24h and subsequent departure within 6h")
     route = route_for(data)
     for key, code in route.items():
         if not isinstance(code, str) or code not in directory():
@@ -307,7 +401,18 @@ def create(data, owner):
         raise InvalidRequest("Choose three different stations")
     if route == DEMO_ROUTE and not load("STATIONS_TABLE", {"stationId": route["interchangeId"]}):
         raise RuntimeError("Station seed data missing")
-    trip = {"tripId": uuid.uuid4().hex, "ownerId": owner, "version": 0, "mode": "simulated", "state": "CLEAR",
+    later = []
+    if mode != "simulated":
+        try:
+            leg1, leg2, later = live_trips.plan(rail_feed(), route, data)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise InvalidRequest("Invalid train selection or schedule") from exc
+    arrival = integer(leg1.get("scheduledArrivalEpoch"), "scheduledArrivalEpoch")
+    departure = integer(leg2.get("scheduledDepartureEpoch"), "scheduledDepartureEpoch")
+    if not t - 60 <= arrival <= t + 24 * 3600 or not arrival < departure <= arrival + 6 * 3600:
+        raise InvalidRequest("Provide a future arrival within 24h and subsequent departure within 6h")
+    trip_id = uuid.uuid4().hex
+    trip = {"tripId": trip_id, "ownerId": owner, "version": 0, "mode": poll_key(trip_id, mode), "state": "CLEAR",
             "riderProfile": profile, **route, "routeId": route["interchangeId"] + "-" + route["destinationId"],
             "leg1": {"train": label(leg1.get("train"), "train", 20), "scheduledArrivalEpoch": arrival},
             "leg2": {"train": label(leg2.get("train"), "train", 20), "scheduledDepartureEpoch": departure,
@@ -317,28 +422,29 @@ def create(data, owner):
             "lastAlertState": "CLEAR", "lastAlertEpoch": 0, "streak": 0, "pendingState": None,
             "nextServices": [], "completed": False}
     # Ownership is mandatory now, so record demo alert eligibility separately.
-    if alerts_enabled():
+    if alerts_enabled() and mode in {"simulated", "live"}:
         trip["demoAlerts"] = True
+    if mode != "simulated":
+        trip.update(leg1=leg1, leg2=leg2, scheduledAlternatives=later)
+        trip["nextPollEpoch"] = live_trips.next_poll(trip, t)
+        # An initial poll is due now only if inside the live polling window.
+        if arrival - t <= 90 * 60:
+            trip["nextPollEpoch"] = t
     if "email" in data:
-        subscribe_email(data["email"], trip["tripId"], t)
-    refresh_feed(trip, t)
+        subscribe_email(data["email"], trip, t)
+    if mode == "simulated":
+        refresh_feed(trip, t)
     save("TRIPS_TABLE", trip)
     return trip
 
 
 def refresh_feed(trip, t):
+    if is_real(trip):
+        return live_cache(trip, t)
     existing = cache_for(trip)
-    if trip["frozen"] and existing:
-        return existing
-    arrival = int(trip["leg1"]["scheduledArrivalEpoch"]) + int(trip["simDelayMin"]) * 60
-    station = station_for(trip)
-    duration = max(60, arrival - int(trip["createdAt"]))
-    progress = max(0, min(1, (t - int(trip["createdAt"])) / duration))
-    feed = {"trainKey": trip["tripId"], "reportedDelayMin": int(trip["simDelayMin"]),
-            "lastReportEpoch": t, "reportId": uuid.uuid4().hex,
-            "positionKm": round(float(station["distanceKm"]) * progress, 3),
-            "etaEpoch": arrival, "expiresAt": int(trip["expiresAt"]), "source": "simulated"}
-    save("FEED_TABLE", feed)
+    feed = SimulatedFeed().report(trip, t, station_for(trip), existing)
+    if feed is not existing:
+        save("FEED_TABLE", feed)
     return feed
 
 
@@ -347,9 +453,11 @@ def view(trip, t=None):
     station = station_for(trip)
     feed = cache_for(trip)
     last_report = int(feed.get("lastReportEpoch", trip["createdAt"]))
-    return {"tripId": trip["tripId"], "riderProfile": trip["riderProfile"],
-            "state": trip["state"], "pMiss": float(trip["pMiss"]),
-            "dataAgeMin": round(max(0, t - last_report) / 60, 2), "mode": trip["mode"],
+    if is_real(trip):
+        return live_view(trip, station, feed, t)
+    return {"tripId": trip["tripId"], "riderProfile": trip["riderProfile"], "state": trip["state"], "pMiss": float(trip["pMiss"]), "source": "simulated",
+            "dataAgeMin": round(max(0, t - last_report) / 60, 2), "mode": trip["mode"].partition("#")[0],
+            **({"emailStatus": trip["emailStatus"]} if "emailStatus" in trip else {}),
             "dataStale": t - last_report >= STALE_AFTER_SECONDS,
             "route": route_for(trip),
             "interchange": {"station": station["name"], "distanceKm": float(station["distanceKm"])},
@@ -362,7 +470,42 @@ def view(trip, t=None):
             "nextServices": trip.get("nextServices", [])}
 
 
+def live_view(trip, station, feed, t):
+    # Missing telemetry is null, not a fabricated zero-minute delay or GPS fix.
+    reported = bool(feed.get("reportAvailable"))
+    available = bool(feed.get("riskAvailable") and trip.get("riskEvaluated"))
+    stamp = int(feed["lastReportEpoch"]) if reported else None
+    onward_stamp = feed.get("onwardReportEpoch")
+    oldest = min(stamp, int(onward_stamp)) if stamp is not None and onward_stamp is not None else stamp
+    onward = feed.get("onwardDelayMin")
+    assumption = feed.get("onwardAssumption")
+    return {"tripId": trip["tripId"], "riderProfile": trip["riderProfile"], "state": trip["state"],
+            "pMiss": float(trip["pMiss"]) if available else None,
+            "source": "simulated" if trip["mode"].partition("#")[0] == "replay" else "live", "riskAvailable": available, "reportAvailable": reported,
+            "feedStatus": feed.get("feedStatus", "waiting_for_poll_window"),
+            "alternativesThrough": trip["leg2"].get("alternativesThrough"),
+            "dataAgeMin": round(max(0, t - oldest) / 60, 2) if oldest is not None else None,
+            "dataStale": oldest is None or t - oldest >= STALE_AFTER_SECONDS,
+            "mode": trip["mode"].partition("#")[0], "route": route_for(trip),
+            **({"emailStatus": trip["emailStatus"]} if "emailStatus" in trip else {}),
+            "interchange": {"station": station["name"], "distanceKm": float(station["distanceKm"])},
+            "leg1": {"train": trip["leg1"]["train"], "delayMin": feed.get("reportedDelayMin"),
+                     "etaEpoch": feed.get("etaEpoch"), "lastReportEpoch": stamp,
+                     "scheduledArrivalEpoch": int(trip["leg1"]["scheduledArrivalEpoch"]),
+                     "positionKm": feed.get("positionKm"), "positionIsLive": bool(feed.get("positionIsLive")),
+                     "overlayDelayMin": feed.get("overlayDelayMin", 0)},
+            "leg2": {"train": trip["leg2"]["train"],
+                     "depEpoch": int(trip["leg2"]["scheduledDepartureEpoch"]) + int(onward or 0) * 60,
+                     "delayMin": onward, "departureAssumed": bool(assumption),
+                     "departureIsEstimate": onward is not None and not assumption,
+                     "assumptionReason": assumption, "platform": trip["leg2"]["platform"],
+                     "positionKm": None}, "nextServices": trip.get("nextServices", []) if available else []}
+
+
 def alternatives(trip, arrival, station):
+    if is_real(trip):
+        walk = walking_p80(float(station["walkMean"]), float(station["walkSpread"]), trip["riderProfile"])
+        return [s for s in trip["scheduledAlternatives"] if int(s["depEpoch"]) >= arrival + math.ceil(walk * 60)][:2]
     if route_for(trip) != DEMO_ROUTE:
         return []
     walk = walking_p80(float(station["walkMean"]), float(station["walkSpread"]), trip["riderProfile"])
@@ -401,12 +544,26 @@ def evaluate(trip_id, t=None):
     if trip["completed"]:
         return view(trip, t)
     station, feed = station_for(trip), cache_for(trip)
+    real = is_real(trip)
+    if real and not feed.get("riskAvailable"):
+        trip.update(riskEvaluated=False, nextServices=[], streak=0, pendingState=None)
+        trip.pop("amberSinceEpoch", None)
+        trip.pop("pendingAlert", None)
+        replace_trip(trip)
+        return view(trip, t)
     if not feed:
         raise RuntimeError("No feed report")
-    age = max(0, (t - int(feed["lastReportEpoch"])) / 60)
+    stamp = int(feed["lastReportEpoch"])
+    if real and feed.get("onwardReportEpoch") is not None:
+        stamp = min(stamp, int(feed["onwardReportEpoch"]))
+    age = max(0, (t - stamp) / 60)
     arrival = int(feed["etaEpoch"])
-    inbound = INBOUND_STOPS_KM if route_for(trip) == DEMO_ROUTE else (station["distanceKm"],)
-    stops = sum(km > float(feed["positionKm"]) for km in inbound)
+    if real:
+        stops = int(feed["stopsRemaining"])
+        trip.update(onwardDelayMin=int(feed["onwardDelayMin"]), riskEvaluated=True)
+    else:
+        inbound = INBOUND_STOPS_KM if route_for(trip) == DEMO_ROUTE else (station["distanceKm"],)
+        stops = sum(km > float(feed["positionKm"]) for km in inbound)
     p = assess((int(trip["leg2"]["scheduledDepartureEpoch"]) - int(trip["leg1"]["scheduledArrivalEpoch"])) / 60,
                int(feed["reportedDelayMin"]), age, stops, float(station["walkMean"]),
                float(station["walkSpread"]), float(station["platformChangeProb"]),
@@ -425,40 +582,59 @@ def evaluate(trip_id, t=None):
         trip.pop("amberSinceEpoch", None)
     services = alternatives(trip, max(arrival, t), station)
     old_services = trip.get("nextServices", [])
-    escalation = ORDER[state] > ORDER[trip["state"]]
-    changed = old_services != services and state != "CLEAR" and trip["state"] != "CLEAR"
-    if state == "CLEAR" or not alerts_enabled() or not trip.get("demoAlerts", "ownerId" not in trip):
-        trip.pop("pendingAlert", None)
-    elif escalation or changed:
-        trip["pendingAlert"] = {"state": state, "services": services, "eventId": uuid.uuid4().hex}
-    alert = trip.get("pendingAlert")
-    if alert and alert["state"] != state:
-        trip.pop("pendingAlert", None)
-        alert = None
     last_state = trip.get("lastAlertState", "CLEAR")
     last_epoch = int(trip["lastAlertEpoch"])
+    state_change = state != last_state
+    changed_services = old_services != services and state != "CLEAR" and trip["state"] == state
+    alert = trip.get("pendingAlert")
+    enabled = can_alert(trip)
+    if alert and (not enabled or alert["state"] != state):
+        trip.pop("pendingAlert")
+        alert = None
+    # Retry the same event after a failed publish. A warning that never went
+    # out cannot produce a recovery, and an explicit reset clears the history.
+    if enabled and (state_change or changed_services) and not alert:
+        alert = {"state": state, "eventId": uuid.uuid4().hex}
+        trip["pendingAlert"] = alert
     cooldown = int(os.getenv("ALERT_COOLDOWN_SECONDS", "300"))
-    publish = bool(alert and (ORDER[alert["state"]] > ORDER[last_state] or t - last_epoch >= cooldown))
+    # Only a higher severity than the last published alert bypasses cooldown.
+    # A queued recovery stays pending until eligible, and is dropped if obsolete.
+    escalation = ORDER[state] > ORDER[last_state]
+    publish = bool(alert and (escalation or t - last_epoch >= cooldown))
     if publish:
         trip.update(lastAlertEpoch=t, lastAlertState=state, lastAlertId=alert["eventId"])
         trip.pop("pendingAlert", None)
     trip.update(state=state, pMiss=p, pendingState=pending, streak=streak, nextServices=services)
     actual_arrival = int(trip["leg1"]["scheduledArrivalEpoch"]) + int(trip["simDelayMin"]) * 60
-    trip["completed"] = t >= actual_arrival and not trip["frozen"]
+    # Provider ETA is not proof of arrival. Let real trips expire rather than declaring completion from a prediction.
+    trip["completed"] = not real and t >= actual_arrival and not trip["frozen"]
     replace_trip(trip)
     if publish:
         try:
             result = view(trip, t)
-            text = "Simulation only. Train positions, services and risk are illustrative. "
+            recovery = ORDER[state] < ORDER[last_state]
+            if recovery:
+                text = (f"Connection risk recovered from {last_state} to CLEAR. " if state == "CLEAR"
+                        else f"Connection risk decreased from {last_state} to AMBER. Remain prepared. ")
+            else:
+                text = "Connection risk changed. "
+            if result["leg2"].get("departureAssumed"):
+                text += "The onward train is assumed on schedule. Its departure time is unconfirmed. "
+            if result["mode"] == "live" and result["nextServices"]:
+                text += "Scheduled alternatives (IST): " + ", ".join(
+                    f'{s["train"]} on {datetime.fromtimestamp(int(s["depEpoch"]), IST):%Y-%m-%d %H:%M} '
+                    f'(platform {s["platform"]})' for s in result["nextServices"]) + ". "
             if result["dataStale"]:
                 text += "The last report is stale. The estimate is uncertain. "
-            # Rider preferences belong in the authenticated API response only.
+            if result["mode"] == "simulated":
+                text = "Simulation only. Train positions, services and risk are illustrative. " + text
             public = {key: value for key, value in result.items() if key != "riderProfile"}
-            message = {"eventId": alert["eventId"], **public,
+            message = {"eventId": alert["eventId"], "previousState": last_state, **public,
                        "message": text + "Confirm departures with station announcements. Do not run."}
             boto3.client("sns").publish(
                 TopicArn=os.environ["ALERT_TOPIC_ARN"],
-                Subject=f"Fog Mode demo: {state} connection risk", Message=encode(message),
+                Subject=(f"Fog Mode demo: risk eased from {last_state} to {state}" if recovery
+                         else f"Fog Mode demo: {state} connection risk"), Message=encode(message),
                 MessageAttributes={"tripId": {"DataType": "String", "StringValue": trip_id}})
             return result
         except Exception:
@@ -491,6 +667,8 @@ def trip_state(event, owner):
 
 
 def next_poll_epoch(trip, t):
+    if is_real(trip):
+        return live_trips.next_poll(trip, t)
     arrival = int(trip["leg1"]["scheduledArrivalEpoch"]) + int(trip["simDelayMin"]) * 60
     return t + (60 if arrival - t <= 25 * 60 else 300)
 
@@ -500,6 +678,8 @@ def simulator(event, owner):
     data = body(event)
     action = (event.get("pathParameters") or {}).get("action")
     trip = accessible_trip(data.get("tripId"), owner)
+    if trip["mode"].partition("#")[0] in {"live", "replay"} or (trip["mode"].partition("#")[0] == "hybrid" and action != "delay"):
+        raise InvalidRequest("Live data cannot be injected, frozen or reset; what-if only permits delay overlays")
     if trip["completed"] and action != "reset":
         raise InvalidRequest("Trip has ended; reset or create a new trip")
     t = now()
@@ -554,8 +734,18 @@ def poller(event, context):
 
 def poll_due_trips(t):
     trips = table("TRIPS_TABLE")
+    # Rotate the first shard so a busy prefix doesn't always go first.
+    keys = [f"simulated#{(t // 60 + offset) % POLL_SHARDS}" for offset in range(POLL_SHARDS)]
+    for mode in ("live", "hybrid", "replay"):
+        if live_trips.allowed_mode(mode):
+            keys.extend(f"{mode}#{(t // 60 + offset) % POLL_SHARDS}" for offset in range(POLL_SHARDS))
+    keys.append("simulated")  # Drain legacy items as they become due.
+    return {"processed": sum(poll_partition(trips, key, t) for key in keys)}
+
+
+def poll_partition(trips, partition, t):
     params = {"IndexName": "DueTrips",
-              "KeyConditionExpression": Key("mode").eq("simulated") & Key("nextPollEpoch").lte(t)}
+              "KeyConditionExpression": Key("mode").eq(partition) & Key("nextPollEpoch").lte(t)}
     processed = 0
     while True:
         page = trips.query(**params)
@@ -563,13 +753,15 @@ def poll_due_trips(t):
             # Index entries are eventually consistent. Read the current version
             # before claiming due work and tolerate concurrent resets / TTL.
             trip = trips.get_item(Key={"tripId": key["tripId"]}, ConsistentRead=True).get("Item")
-            if not trip or "nextPollEpoch" not in trip or int(trip["nextPollEpoch"]) > t:
+            if (not trip or trip["mode"] != partition or "nextPollEpoch" not in trip
+                    or int(trip["nextPollEpoch"]) > t):
                 continue
             try:
                 if trip["completed"] or int(trip["expiresAt"]) <= t:
                     trip.pop("nextPollEpoch")
                     replace_trip(trip)
                     continue
+                reconcile_email(trip, t)
                 trip["nextPollEpoch"] = next_poll_epoch(trip, t)
                 replace_trip(trip)
                 refresh_feed(trip, t)
@@ -582,7 +774,7 @@ def poll_due_trips(t):
         if "LastEvaluatedKey" not in page:
             break
         params["ExclusiveStartKey"] = page["LastEvaluatedKey"]
-    return {"processed": processed}
+    return processed
 
 
 def evaluate_handler(event, context):
@@ -600,6 +792,19 @@ def seed_handler(event, context):
 # SAM requires two-argument entrypoints for API handlers.
 def create_handler(event, context):
     return create_trip(event)
+
+
+@route_api
+def planner_trains(event, owner):
+    data = body(event)
+    try:
+        return {"trains": live_trips.search(rail_feed(), data)}
+    except (KeyError, TypeError, ValueError) as exc:
+        raise InvalidRequest("Invalid train search or disabled feed") from exc
+
+
+def planner_handler(event, context):
+    return planner_trains(event)
 
 
 def state_handler(event, context):

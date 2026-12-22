@@ -2,14 +2,14 @@
 
 The [public application](https://j1utcpapji.execute-api.ap-south-1.amazonaws.com/) serves the frontend and API from one HTTPS origin in `ap-south-1`. The shared HTTP Basic Auth username is `demo`. Obtain the password separately. Keep it out of source control, build settings and logs.
 
-This guide records the operator-supplied live setup and the routes in the working tree. The live configuration and deployed build were not queried. The train feed, positions, later services, walking times and risk estimates are simulated or illustrative.
+This guide records the operator-supplied live setup and the routes in the working tree. The live configuration and deployed build were not queried. In the default demo the train feed, positions, later services, walking times and risk estimates are simulated or illustrative.
 
 ## What the repository manages
 
 [backend/template.yaml](../backend/template.yaml) defines the backend stack.
 
 - `FogApi` is a REST API with stage `dev`, default authorizer `AWS_IAM` and request throttling. The `ApiUrl` stack output ends in `/dev`.
-- Six Python Lambda functions handle trip creation, state reads, simulator actions, risk evaluation, polling and seeding. The template includes an EventBridge schedule, function permissions and an optional demo invocation role.
+- Seven Python Lambda functions handle train searches, trip creation, state reads, simulator actions, risk evaluation, polling and seeding. The template includes an EventBridge schedule, function permissions and an optional demo invocation role.
 - DynamoDB stores trips, cached feed reports, stations and the timetable. The template also defines an SNS topic, conditional email permissions, log groups and CloudWatch alarms.
 
 The frontend source and public data are in `web/`. The public host's artifact publishing procedure, root and static file routes, Basic Auth challenge, credential storage and same-origin API routing are external to this template. The repository does not identify the live hosting integration, its release identifier or the mechanism used to reach the backend. Both [CI workflows](../.github/workflows/) run checks only.
@@ -29,11 +29,14 @@ The [default web client](../web/src/api/service.ts) uses the same public origin 
 
 | Method | Default browser path | SAM backend path |
 | --- | --- | --- |
+| POST | `/api/planner/trains` (optional planner) | `/dev/planner/trains` |
 | POST | `/api/create-trip` | `/dev/create-trip` |
 | GET | `/api/trip-state/{tripId}` | `/dev/trip-state/{tripId}` |
 | POST | `/api/sim/delay` | `/dev/sim/delay` |
 | POST | `/api/sim/freeze` | `/dev/sim/freeze` |
 | POST | `/api/sim/reset` | `/dev/sim/reset` |
+
+The optional planner route is present in the repository. Its availability on the public host has not been verified. Keep `FeedMode=simulated` for the demo. Offline replay uses synthetic fixtures. Provider modes require [separate backend configuration and validation](../backend/README.md#railradar-integration).
 
 The same-origin arrangement is confirmed by the operator. The exact public API prefix depends on the deployed build. HTTP mode can override it through `VITE_API_BASE_URL` and `VITE_TRIP_STATE_URL`. A base of `/` produces `/create-trip`, `/trip-state/{tripId}` and `/sim/*`. Confirm the current paths from the saved release settings or the browser network log before publishing. Preserve the existing mapping. Do not append `/dev` to the public homepage URL.
 
