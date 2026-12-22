@@ -1,6 +1,6 @@
 # Fog Mode production deployment
 
-The [public application](https://j1utcpapji.execute-api.ap-south-1.amazonaws.com/) serves the frontend and API from one HTTPS origin in `ap-south-1`. The shared HTTP Basic Auth username is `demo`. Obtain the password separately. Keep it out of source control, build settings and logs.
+The [public application](https://j1utcpapji.execute-api.ap-south-1.amazonaws.com/) serves the frontend and API from one HTTPS origin in `ap-south-1`. Obtain the shared HTTP Basic Auth credentials separately. Keep it out of source control, build settings and logs.
 
 This guide records the operator-supplied live setup and the routes in the working tree. The live configuration and deployed build were not queried. In the default demo the train feed, positions, later services, walking times and risk estimates are simulated or illustrative.
 
@@ -46,6 +46,29 @@ Basic Auth challenges an unauthenticated browser at `/` with HTTP 401. The share
 
 The SAM API requires a caller with `execute-api:Invoke` permission and an AWS SigV4 signature. Basic credentials cannot sign a SAM request. Keep AWS credentials and signing operations out of the browser. [Vite's proxy](../web/vite.config.ts) and the [loopback signing script](../backend/scripts/cloud_proxy.py) describe local development only. Their presence does not establish how production forwards or signs requests.
 
+## External gateway verification
+
+These are manual checks for the operator before any separately authorized release. The external integration has not been verified. Preserve the current public origin, shared Basic Auth challenge and existing path mappings.
+
+- [ ] Identify the actual integration for all six API operations. Confirm it builds the Lambda event from trusted [API Gateway context](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-mapping-template-reference.html). Block direct client access to Lambda and event overrides. Strip incoming identity headers and consume Basic credentials only at the external authentication boundary. Never forward Basic credentials to Lambda.
+- [ ] Disable request and response body tracing, credential and header logging, identity fields in custom access logs and API response caching. Keep event samples, credentials and mapping data out of logs, tickets, shell history and source control. Restrict access to AWS audit logs because STS session names can appear there.
+- [ ] Establish whether the gateway independently authenticates each person. If the only identity is the shared Basic account or one signing principal, **stop the per-user rollout**. Leave `RequireUniqueIdentity=false` and `TrustedProxyRoleName` empty for the shared demo. Access remains shared. Strict mode would deny these requests.
+- [ ] For the existing `AWS_IAM` stage, keep SigV4 and use a dedicated same-account signing role. Only the verified gateway service may assume it. Limit `execute-api:Invoke` to the six method/path combinations above on this API's `dev` stage. Never use the loopback proxy or a browser-selected session name. Follow the [production identity contract](../backend/README.md#production-identity-contract) to assign a stable, unique opaque STS session per person and isolate cached credentials by user.
+- [ ] For a future approved release, set SAM `TrustedProxyRoleName` to the dedicated role name, `RequireUniqueIdentity=true` and `EnableEmailAlerts=false`. Verify the actual gateway supplies the expected assumed-role session through `requestContext.identity.userArn`. If it does not, stop. Do not substitute a header. Only an integration that already provides validated authorizer claims can use strict mode with the role unset. The current IAM template does not install such an authorizer.
+- [ ] In an isolated gateway test harness, check two distinct users and then repeat after refreshing credentials. Verify the mapping remains stable for each user and distinct between users. Check that missing identity yields 401, wrong signer or shared identity yields 403 and injected owner headers or JSON cannot affect the result. Use local backend tests for trip operations. No live writes, subscriptions or emails are needed.
+
+### Offline identity diagnostic
+
+From `backend/`, run `python src/trip_identity.py` with JSON piped through standard input by a trusted local harness. Use one minimal Lambda event containing only `requestContext` or a two-element JSON array for **different** users. Limit input to 64 KiB. Do not paste actual values at a terminal. Pass the same `TRUSTED_PROXY_ROLE_ARN` environment setting as the proposed Lambda configuration through the harness, or leave it unset for gateway context mode. The tool uses no AWS clients or network calls.
+
+An empty event is safe to try in PowerShell or Bash with `echo '{}' | python src/trip_identity.py`. It returns exit code 1 and only the following classification.
+
+```json
+{"identityPresent": false, "source": "none", "sharedOrAmbiguous": true}
+```
+
+Exit code 1 flags missing, malformed, untrusted or ambiguous identity, different source types or a repeated owner across the pair. Exit code 0 means the sample passed the structural checks. The diagnostic evaluates ambiguity even if the demo allows it. One sample cannot establish uniqueness, and the diagnostic cannot verify authentication, signatures or gateway configuration.
+
 ## Manual release procedure
 
 These steps apply to a separately approved release. Documentation and smoke-script changes alone require no deployment.
@@ -58,16 +81,17 @@ These steps apply to a separately approved release. Documentation and smoke-scri
 
 ## Read-only smoke test
 
-The [script](../scripts/production-smoke-test.sh) requires Bash, curl, `mktemp` and Node.js. From the repository root, use a trusted shell with tracing disabled. The subshell keeps the password out of shell history and discards the exported variables when it exits.
+The [script](../scripts/production-smoke-test.sh) requires Bash, curl, `mktemp` and Node.js. From the repository root, use a trusted shell with tracing disabled. The subshell keeps both credentials out of shell history and discards the exported variables when it exits.
 
 ```bash
 (
   set +x
   export PUBLIC_URL='https://j1utcpapji.execute-api.ap-south-1.amazonaws.com/'
-  export BASIC_AUTH_USER='demo'
+  read -r -s -p 'Basic Auth username: ' BASIC_AUTH_USER || exit 1
+  printf '\n'
   read -r -s -p 'Basic Auth password: ' BASIC_AUTH_PASSWORD || exit 1
   printf '\n'
-  export BASIC_AUTH_PASSWORD
+  export BASIC_AUTH_USER BASIC_AUTH_PASSWORD
   bash scripts/production-smoke-test.sh
 )
 ```

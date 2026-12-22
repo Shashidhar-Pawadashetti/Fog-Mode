@@ -63,6 +63,10 @@ def allowed_origin(origin, web_port):
 
 def make_handler(base, region, session, web_port=5174):
     class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            # BaseHTTPRequestHandler otherwise logs raw URLs and malformed request lines.
+            pass
+
         def respond(self, status, data, content_type="application/json"):
             self.send_response(status)
             self.send_header("Content-Type", content_type)

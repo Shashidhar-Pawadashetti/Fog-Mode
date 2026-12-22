@@ -20,6 +20,30 @@ sam build
 
 The [backend workflow](../.github/workflows/backend.yml) runs pytest, SAM lint and SAM build. Moto tests use local AWS substitutes and send no email. For a browser rehearsal, see the [web instructions](../web/README.md). The loopback Moto adapter supplies the explicit test principal `local-demo`. The authenticated `GET /trip-state/mock` endpoint serves the [contract example](contract/trip-state.example.json) without accessing tables.
 
+## Production identity contract
+
+[request_owner](src/trip_identity.py) runs before the planner, creation, state and simulator handlers. Only the gateway may construct the Lambda proxy event. Restrict direct Lambda invocation to trusted services and never merge client JSON into the event. The handler uses only `requestContext` for ownership. It ignores all headers (including Basic Authorization, forwarded user headers and the former `X-Fog-Subject`), cookies, query parameters and body fields including `ownerId` and nested `requestContext`. The gateway must never copy a credential, username, email or browser-selected identifier into an identity field.
+
+**Gateway context mode** applies when `TrustedProxyRoleName` is empty. Fields below are relative to `requestContext`, in priority order.
+
+| Input | Diagnostic source | Eligibility |
+| --- | --- | --- |
+| `authorizer.claims.sub` with `.iss` in the same claims | `authorizer_claims` | Verified, issuer-scoped subject |
+| `authorizer.jwt.claims.sub` with `.iss` in the same claims | `jwt_claims` | Same requirement. Both claim sets must agree if present. |
+| `authorizer.principalId` | `principal` | Demo only, including local test identities |
+| `identity.userArn` | `iam_arn` | Demo only. A shared signer gives all callers the same access and changing sessions can break access. |
+| `identity.user` | `gateway_user` | Demo only |
+
+The upstream authorizer must validate token signature, trusted issuer, intended audience, expiry and session validity, then supply a stable, unique subject for each person. Lambda does not decode tokens. A present claim set requires a subject, even if a lower-priority principal exists. Identifiers must be printable nonempty strings without whitespace (up to 256 characters, or 2048 for issuers and caller ARNs). A caller ARN must identify an IAM user or root, an assumed role session or a federated user. Missing or malformed selected fields return 401 without falling back. Conflicting claim sets return 403.
+
+**Strict mode** sets SAM `RequireUniqueIdentity=true` (Lambda `REQUIRE_UNIQUE_IDENTITY=true`). The default is `false` for the shared demo. Strict mode returns 403 for all three demo-only sources, subjects without an issuer and common shared placeholders such as a shared demo account. A well-formed subject can still be shared. Uniqueness must be established at the gateway and verified across different users. A shared Basic Auth login alone cannot do that.
+
+**Trusted signer mode** takes exclusive priority when `TrustedProxyRoleName` is set. SAM configures `TRUSTED_PROXY_ROLE_ARN` as the expected same-account STS assumed-role prefix. Only `requestContext.identity.userArn` under that exact role with a session name matching `fog-[0-9a-f]{32}` qualifies (`trusted_proxy`). A missing caller returns 401. A wrong role or session returns 403, even with valid claims or headers. This rule applies even if strict mode is off.
+
+The external signer must map each independently verified issuer and subject to a persistent, unique random 128-bit identifier, encode it as 32 lowercase hex digits, prefix it with `fog-`, and use that as the [STS role session name](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html). Keep the mapping private and unique, never reuse a session across users, and reuse the same name for credential refresh. Sign each API request with that user's temporary role credentials on the server. The [loopback proxy](scripts/cloud_proxy.py) signs as one operator and cannot provide this guarantee.
+
+**Compatibility** keeps existing gateway owner keys. The former header-based proxy is no longer accepted. Its trips and shared demo trips are not automatically reassigned to new individual owners. Let them expire or review migration separately. See the [external gateway checklist](../docs/PRODUCTION_DEPLOYMENT.md#external-gateway-verification) before changing any settings.
+
 ## Trip contract
 
 `POST /create-trip` accepts both legs in Unix seconds, an optional `email` when explicitly enabled and the profile `normal`, `luggage` or `step-free`. Choose an arrival in the next 24 hours and a departure within six hours after that. Example request using a clock called `now` in seconds
@@ -35,7 +59,7 @@ The [backend workflow](../.github/workflows/backend.yml) runs pytest, SAM lint a
 
 Send a JSON object of at most 16 KiB. Train and platform labels must be printable, nonblank strings up to 20 and 10 characters respectively. Times and delay changes accept whole numbers or decimal integer strings. The result includes `riderProfile` on newly generated snapshots. Older snapshots and the static mock can omit it.
 
-Trip creation stores a private `ownerId` from the gateway request context. The handler checks the authorizer subject, authorizer principal ID, IAM caller ARN and gateway identity user in that order. The optional trusted proxy configuration still requires the configured signer and its validated subject. Request bodies, Basic Auth credentials and arbitrary client headers cannot set ownership. The external Basic Auth layer is unchanged. A shared gateway principal means shared access. A different IAM session ARN can also change the effective owner. Verify the identity supplied by the live integration before any rollout.
+Trip creation stores a private `ownerId` according to the [production identity contract](#production-identity-contract).
 
 Planner, create, read and simulator requests require identity (401 if missing). Reads and all three simulator actions return 403 for another owner or a legacy trip without an owner. Create a new trip for those legacy records. The application never claims a trip on first access. Missing and expired trips return 404. In local tests use `as_user(request, "test-rider")` to supply a synthetic `requestContext.authorizer.principalId`.
 
@@ -96,7 +120,7 @@ aws configure set source_profile "$DEPLOY_PROFILE" --profile fog-demo
 aws configure set region ap-south-1 --profile fog-demo
 # For later sessions, sign in to the source profile first.
 aws sso login --profile "$DEPLOY_PROFILE"
-aws sts get-caller-identity --profile fog-demo
+aws sts get-caller-identity --profile fog-demo > /dev/null
 export AWS_PROFILE=fog-demo
 # For a terminal demo run this with API_URL set from the stack.
 bash scripts/demo.sh
@@ -110,9 +134,29 @@ Email is **off by default**. Leave `ALERT_EMAIL` unset during development. Both 
 
 For the default normal trip on the BGM → UBL → SBC route, add 12 minutes and wait for the scheduled second reading. After Amber, add 15 minutes. Red should appear immediately. Click **Recover 27 min** (or apply `addMinutes: -27`) to remove the simulated delay, then show the lower-risk state on screen immediately. When email is explicitly enabled, leave the trip active and the scheduler enabled. An applicable recovery email is published after the cooldown (at least five minutes after the last alert by default), not immediately. To demonstrate silence, reset and freeze the feed. Check the stale warning at five minutes and follow the rising risk.
 
+## Durable SNS alert delivery
+
+Email stays disabled by default. With alerts enabled, the evaluator writes the trip version and an immutable alert snapshot to DynamoDB in one transaction before trying SNS. The `AlertOutbox` partition key is the existing `eventId`. A conditional insert rejects a second enqueue of the same event. Each retry uses the original payload, subject and `tripId` string attribute for SNS subscription filtering. The outbox contains trip details, so restrict access. Its records become eligible for TTL cleanup seven days after enqueue.
+
+The evaluator attempts delivery immediately. After the transaction commits, a delivery failure does not fail the simulator operation. Do not repeat an additive delay to retry a notification. The existing minute poller queries the sparse `DueAlerts` index, including for completed trips. Automatic recovery requires `SchedulerState=ENABLED` and email delivery enabled. Disabling delivery preserves the table.
+
+| Status | Behavior |
+| --- | --- |
+| `PENDING` | Ready or waiting for another attempt. A transaction checks that the trip still references this event and has not expired. Only one worker can claim the current attempt. |
+| `SENDING` | A worker holds the claim. SNS transport retries are disabled. A connection failure before transmission or an explicit transient service rejection schedules the same event after 1, 2, 4 or 8 minutes. The next scheduler tick handles due work. |
+| `ACCEPTED` | SNS returned a message ID. Only the cooldown and delivery bookkeeping may be retried. The conditional trip update cannot overwrite a reset or a newer event. |
+| `DELIVERED` | SNS accepted the publish and bookkeeping finished. This does not confirm receipt in a mailbox. |
+| `CANCELLED` | A reset, superseding evaluation, deletion or expiry invalidated a queued alert before its next claim. An in-flight publish cannot be recalled. |
+| `FAILED` | Permanent rejection or five unsuccessful attempts. Review the SNS configuration and permissions. Automatic retries stop. |
+| `UNKNOWN` | The SNS outcome is uncertain, including a lost response or an abandoned 60-second claim. Investigate before considering a manual resend. Automatic retries stop to avoid a duplicate. |
+
+The existing standard email topic cannot provide exactly-once delivery. [SNS publish deduplication](https://docs.aws.amazon.com/sns/latest/api/API_Publish.html) is available only on FIFO topics. A crash between claiming the event and durably recording SNS acceptance can therefore leave an alert unsent or already sent. A later poll marks that claim `UNKNOWN`. Terminal failures do not advance cooldown history. Reevaluating unchanged risk does not create a fresh ID to bypass a stopped retry.
+
+Check the evaluator and poller CloudWatch logs for `Alert delivery status=` and the attempt count, or for storage/client failures. These application logs omit the message body and recipient. Investigate `FAILED` and `UNKNOWN` rows before TTL cleanup. The poller alone can query the due index. Both publishing functions can read and conditionally write outbox events and check and update the corresponding trip when email is enabled.
+
 ## Limits and cleanup
 
-The signing proxy is for one trusted local operator. Public use needs per-user authorization. The shared topic must have no unfiltered subscribers. SNS may deliver a message more than once. A publish exception restores the reservation for retry using the event ID. An abrupt process exit between the conditional write and publish still needs a durable outbox for guaranteed recovery. Concurrent creations for the same address can race on the SNS filter. Eight logical index shards distribute due-trip writes and queries, but the serial poller is still sized for the demo; larger deployments need throughput measurements, bounded batches and parallel work dispatch. IAM and throttling protect this trusted-operator API; public use needs distinct, verified user identities for ownership checks.
+The signing proxy is for one trusted local operator. Public use needs per-user authorization. The shared topic must have no unfiltered subscribers. SNS may deliver a message more than once. Concurrent creations for the same address can race on the SNS filter. Eight logical index shards distribute due-trip writes and queries, but the serial poller is still sized for the demo; larger deployments need throughput measurements, bounded batches and parallel work dispatch. IAM and throttling protect this trusted-operator API; public use needs distinct, verified user identities for ownership checks.
 
 Review any existing SNS subscriptions separately. Disabling the feature preserves the topic and subscriptions. Keep local credentials, generated builds and previous archives private. From the repository root, use `python backend/scripts/package_source.py` for a fresh source ZIP after staging any new source files. It includes working copies of tracked files only and excludes environments, caches, builds and local secrets. Never redistribute the original ZIP.
 

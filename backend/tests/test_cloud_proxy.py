@@ -45,3 +45,12 @@ def test_signs_temporary_credentials():
                                "ap-south-1", "GET", None)
     assert "AWS4-HMAC-SHA256" in req.headers["Authorization"]
     assert req.headers["X-Amz-Security-Token"] == "test-session"
+
+
+def test_proxy_never_logs_client_request_lines(capsys):
+    handler = proxy.make_handler("", "", None)
+    request = handler.__new__(handler)
+    request.requestline = "GET /?private-fixture HTTP/1.1"
+    request.log_request(400)
+    request.log_error("Bad request syntax %s", request.requestline)
+    assert capsys.readouterr() == ("", "")
